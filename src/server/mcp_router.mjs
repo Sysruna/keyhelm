@@ -189,7 +189,7 @@ const TOOL_DEFS = Object.freeze([
   },
   {
     name: 'mount_virtual_media',
-    description: '가상 미디어를 조회·삽입·제거·삭제한다. delete·eject 는 MRTR 인간 승인이 필요하다.',
+    description: 'List, insert, remove, or delete virtual media. delete and eject require MRTR human approval.',
     inputSchema: {
       type: 'object',
       required: ['session_handle', 'action'],
