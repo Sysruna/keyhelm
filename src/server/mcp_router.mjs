@@ -69,7 +69,7 @@ export const TASK_STATUS = Object.freeze({
 const TOOL_DEFS = Object.freeze([
   {
     name: 'remote_connect',
-    description: '노드에 대한 명시적 session_handle 을 발급한다(무상태). 이후 모든 도구 호출에 이 핸들을 싣는다.',
+    description: 'Issue a stateless session_handle for a target node. Include this handle in subsequent tool calls.',
     inputSchema: {
       type: 'object',
       required: ['node_id'],
@@ -85,14 +85,14 @@ const TOOL_DEFS = Object.freeze([
   },
   {
     name: 'remote_disconnect',
-    description: 'session_handle 을 폐기한다.',
+    description: 'Invalidate and close an active session_handle.',
     inputSchema: { type: 'object', required: ['session_handle'], properties: { session_handle: { type: 'string' } } },
     safety_stage: null,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
   },
   {
     name: 'remote_capture',
-    description: '현재 화면을 캡처하고 generation_id(gen_id)를 발급한다. 클릭·타이핑은 이 gen_id 를 제시해야 한다.',
+    description: 'Capture the current screen and return a generation_id required for click/type/key actions.',
     inputSchema: {
       type: 'object',
       required: ['session_handle'],
@@ -107,7 +107,7 @@ const TOOL_DEFS = Object.freeze([
   },
   {
     name: 'remote_move',
-    description: '포인터를 이동한다(세대 검증 없음).',
+    description: 'Move the remote pointer (no generation check required).',
     inputSchema: {
       type: 'object',
       required: ['session_handle', 'x', 'y'],
@@ -118,7 +118,7 @@ const TOOL_DEFS = Object.freeze([
   },
   {
     name: 'remote_click',
-    description: '좌표를 클릭한다. generation_id 가 최신 화면 세대와 다르거나 리페인트가 있으면 SCREEN_CHANGED 로 거부된다.',
+    description: 'Click at coordinates. Rejected with SCREEN_CHANGED if generation_id is stale after a repaint.',
     inputSchema: {
       type: 'object',
       required: ['session_handle', 'x', 'y', 'generation_id'],
@@ -135,7 +135,7 @@ const TOOL_DEFS = Object.freeze([
   },
   {
     name: 'remote_type',
-    description: '텍스트를 입력한다. 대규모 리페인트 뒤에는 SCREEN_CHANGED 로 거부된다.',
+    description: 'Type text into the remote node. Rejected with SCREEN_CHANGED after a major repaint.',
     inputSchema: {
       type: 'object',
       required: ['session_handle', 'text', 'generation_id'],
@@ -146,7 +146,7 @@ const TOOL_DEFS = Object.freeze([
   },
   {
     name: 'remote_key',
-    description: '스캔코드 키를 누르거나 뗀다. generation_id 가 필요하다.',
+    description: 'Press or release a scancode key. Requires a current generation_id.',
     inputSchema: {
       type: 'object',
       required: ['session_handle', 'generation_id'],
@@ -163,7 +163,7 @@ const TOOL_DEFS = Object.freeze([
   },
   {
     name: 'panic_release_all',
-    description: '눌린 키·버튼을 모두 해제하고 All-Zeros HID 리포트를 보낸다.',
+    description: 'Release all held keys and buttons and emit an all-zeros HID safety report.',
     inputSchema: {
       type: 'object',
       required: ['session_handle'],
@@ -174,7 +174,7 @@ const TOOL_DEFS = Object.freeze([
   },
   {
     name: 'power_action',
-    description: '전원 동작(on/off/reset/status). off_hard·reset_hard 는 MRTR 인간 승인이 필요하다.',
+    description: 'Perform power action (on/off/reset/status). Hard power actions require MRTR human approval.',
     inputSchema: {
       type: 'object',
       required: ['session_handle', 'action'],

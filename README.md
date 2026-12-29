@@ -1,39 +1,105 @@
-![keyhelm banner](assets/banner.svg)
+<p align="center">
+  <img src="./assets/banner.svg" alt="keyhelm — Zero-Dependency KVM/VNC Session Broker with Fenced Leases & MCP" width="100%" />
+</p>
 
-# KeyHelm
+<p align="center">
+  <a href="https://github.com/Sysruna/keyhelm/actions/workflows/ci.yml"><img src="https://github.com/Sysruna/keyhelm/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/Sysruna/keyhelm/releases/tag/v0.2.2"><img src="https://img.shields.io/badge/Release-v0.2.2-6366f1?style=flat-square" alt="Release v0.2.2" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-3b82f6?style=flat-square" alt="Apache-2.0" /></a>
+  <a href="./llms.txt"><img src="https://img.shields.io/badge/AI%20Index-llms.txt-22d3ee?style=flat-square" alt="llms.txt" /></a>
+  <a href="https://www.sysruna.com/oss/keyhelm"><img src="https://img.shields.io/badge/Portal-sysruna.com%2Foss%2Fkeyhelm-0ea5e9?style=flat-square" alt="Portal" /></a>
+</p>
 
-Target-Agnostic, Zero-Install, 60Hz Browser Software KVM.
+# keyhelm
 
-## Structure
-- `docs/` — Architecture, Protocol, Universal Adapter (`pi-kvm` / `External Video/HID Bridge`), Multi-Tenant Lease & Billing, WBS
-- `src/protocol/framing.mjs` — 16-byte binary packet header (`version`, `msg_type`, `flags`, `seq_no`, `pts_us`)
-- `src/server/broker.mjs` — Control & Data Plane server (HTTP + Binary Framing)
-- `src/server/vnc_store.mjs` / `vnc_proxy.mjs` / `vnc_des.mjs` — VNC 연결 프로필·레이아웃 저장, RFB WebSocket 프록시(서버 측 VNC DES 인증, 뷰온리 필터)
-- `src/adapters/unified_contract.mjs` — Unified Adapter Contract v1 (6 RPC + error codes + legacy adapter mapping)
-- `src/server/mcp_router.mjs` / `mcp_api.mjs` — MCP 2026-07-28 stateless router (`/mcp`), explicit `session_handle`, Tool Packs, tasks, subscriptions
-- `src/server/generation_fence.mjs` — safety invariant 2: Generation & Repaint Fence (`SCREEN_CHANGED`)
-- `src/server/mrtr_approval.mjs` / `safe_write.mjs` — safety invariant 3: MRTR approval gate + safe config write
-- `src/server/input_sequencer.mjs` / `human_takeover.mjs` — safety invariant 4: InputSequencer + Human Takeover
-- `src/server/audit_log.mjs` — Plane 4 immutable audit (sha256 hash chain, WORM stub, recording metadata, OTel attributes)
-- `src/server/zero_trust_policy.mjs` — Dual-Principal ABAC, policy DSL draft, SPIFFE/Vault/Boundary mocks, OAuth metadata
-- `src/server/usage_metering.mjs` + `db/migrations/` — P5-01 RLS schema, idempotent `usage_ledger`, Free/Pro/Team soft throttle
-- `scripts/check_licenses.mjs` — license/SBOM gate (MIT/Apache-2.0 only, copyleft blocked)
-- `src/web/` — Browser client: VNC 관제 콘솔(`app.js`, `rfb_client.js` 순수 JS RFB 클라이언트) + 레거시 노드 콘솔 자산(`worker.js`, `protocol.js`, `input_capture.js`)
-- `tests/` — Automated unit & contract tests (`./verify_all.sh`)
+> Zero-dependency Node.js KVM/VNC session broker with generation-fenced input leases, human takeover safety, RBAC, and stateless MCP `2026-07-28` routing.
 
-## VNC 관제 콘솔 (실사용 기능, 2026-12-28)
+`keyhelm` provides a single, browser- and agent-friendly control plane for terminals, desktops, VNC consoles, and external hardware video/HID bridges — keeping external copyleft KVM stacks strictly isolated across HTTP/WebSocket/RFB protocol boundaries.
 
-`src/web/index.html` + `src/web/app.js` + `src/web/rfb_client.js` — 외부 CDN·npm 의존 없이 내부망에서 동작하는 순수 JS RFB 클라이언트 기반 VNC 관제 화면.
+## Key Architectural Guarantees
 
-- **연결 프로필 관리**: `GET/POST /api/connections`, `GET/PUT/PATCH/DELETE /api/connections/:id` — `name`, `protocol`(`vnc`), `host`, `port`(기본 5900), `password`(선택), `viewOnly`(기본 true), `group`, `note`. 저장소는 저장소 밖 `~/keyhelm-run/data/connections.json`(디렉터리 0700, 파일 0600). `GET` 응답에는 평문 암호를 절대 싣지 않고 `hasPassword`만 반환하며, 수정 시 암호를 비워두면 기존 암호 유지·새로 입력하면 교체·`clearPassword: true`로 삭제.
-- **VNC 프록시**: `ws://<host>:8787/api/vnc-proxy?id=<connectionId>&viewOnly=0|1` (`connectionId` 별칭 지원). 서버(`src/server/vnc_proxy.mjs`)가 대상 VNC 서버와 실제 RFB 3.3/3.7/3.8 핸드셰이크와 VNC DES 인증(`src/server/vnc_des.mjs`, 순수 JS)을 대신 처리하므로 암호가 브라우저로 나가지 않는다. 브라우저에는 표준 RFB 3.8 SecurityType None 세션으로 보인다.
-- **뷰온리 이중 차단(Strict Read-Only)**: 브라우저(`RfbClient`, `setViewOnly`)가 KeyEvent/PointerEvent/ClientCutText 전송을 멈추고, 같은 WebSocket의 텍스트 제어 메시지 `{"type":"view_only","viewOnly":true|false}`로 서버 프록시에 즉시 반영된다. 뷰온리 중 프록시를 통과할 수 있는 RFB 클라이언트 메시지는 **SetPixelFormat(0)·SetEncodings(2)·FramebufferUpdateRequest(3)뿐**이며 KeyEvent(4)·PointerEvent(5)·ClientCutText(6)를 포함한 그 밖의 메시지(SetDesktopSize(251) 등)와 해석 불가 메시지는 모두 드롭된다(fail-closed). 읽기 전용으로 전환할 때 눌려 있던 키·마우스 버튼은 업스트림으로 자동 해제된다.
-- **관제 월(Control-Room Wall)**: 프리셋 `1×1`·`2×2`·`3×3`·`자유 배치(Free)`. 자유 배치에서 타일 제목줄 드래그 이동, 모서리 핸들로 가로·세로 리사이즈, 타일 최대화(더블클릭)/복원, 타일 닫기. 레이아웃은 `localStorage`와 `GET/PUT /api/layouts`(`~/keyhelm-run/data/layouts.json`, 0600)에 함께 저장된다.
-- **프로토콜 범위·호환성**: 브라우저 클라이언트는 32bpp little-endian true-colour로 `SetPixelFormat`을 요청하고 Raw(0)·CopyRect(1) 인코딩을 디코드한다(그 외 서버 인코딩은 광고하지 않으며, 오면 오류 처리). 증분 갱신을 누적하며 60초마다 non-incremental 전체 갱신을 요청해 잔상을 방지하고, 연결이 끊기면 1→2→4→8→10초 백오프로 자동 재연결한다. 프로토콜 필드는 추후 확장용으로 열려 있고 현재는 `vnc`만 동작한다.
-- **보안 경계**: HTTP 평문·인증 없는 LAN 전용 콘솔이다. 인터넷/공인망에 노출하지 말 것. 런타임 데이터(`data/`)는 절대 커밋하지 않는다(`.gitignore`).
+1. **Zero external npm dependencies**: Runtime code uses Node.js 22 built-in modules only. Enforced automatically by `node scripts/check_licenses.mjs`.
+2. **Protocol-boundary license isolation**: External hardware bridges or VNC servers (e.g., PiKVM/ustreamer GPL-3.0, JetKVM/LibVNCServer GPL-2.0) communicate strictly over HTTP/WebSocket/RFB boundaries — never linked or vendored into the Apache-2.0 core. RustDesk/Teleport (AGPL-3.0) are excluded.
+3. **4-Stage Safety Pipeline**:
+   - **Zero-Trust Policy Engine** (`src/server/zero_trust_policy.mjs`): per-agent/tool RBAC, rate limits, and business-hour destructive-op guards.
+   - **Generation Fencing** (`src/server/generation_fence.mjs`): pointer/key input actions require the latest `generation_id` from `remote_capture`; repaints trigger `SCREEN_CHANGED` rejection.
+   - **MRTR Human Approval** (`src/server/mrtr_approval.mjs`): hard power operations (`off_hard`, `reset_hard`) require explicit operator approval.
+   - **Human Takeover & Input Failsafe** (`src/server/human_takeover.mjs`, `src/server/input_failsafe.mjs`): operator input revokes agent leases immediately, and disconnects always emit all-zeros HID `releaseAll` packets.
+4. **Stateless MCP `2026-07-28`**: No sticky `Mcp-Session-Id` handshake; routes via `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` headers with explicit `session_handle` tokens.
 
-## Links
-- Repository: https://github.com/Sysruna/keyhelm
-- Portal: https://www.sysruna.com/oss/keyhelm
-- Agent Guide: `llms.txt` / `AGENTS.md`
-- License: Apache-2.0 (`LICENSE`, `NOTICE`)
+## Quickstart (Standalone)
+
+```bash
+# Node.js >= 20
+KEYHELM_HOST=127.0.0.1 KEYHELM_PORT=8806 KEYHELM_DATA_DIR=/tmp/keyhelm-data node src/server/broker.mjs
+
+# Docker (read-only rootfs, tmpfs /tmp)
+docker build -t sysruna-keyhelm .
+docker run --rm -p 127.0.0.1:8806:8806 --read-only --tmpfs /tmp --cap-drop ALL sysruna-keyhelm
+```
+
+## Endpoints
+
+| Method | Path | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/` | Built-in zero-dependency Web VNC console |
+| `GET` | `/health` / `/ready` | Liveness & readiness probes (`service: "KeyHelm-Broker"`) |
+| `GET` | `/.well-known/sysruna-service.json` | Service manifest & MCP tool catalog |
+| `GET` | `/.well-known/oauth-protected-resource` | OAuth 2.1 protected resource metadata |
+| `GET` | `/.well-known/oauth-authorization-server` | OAuth 2.1 authorization server metadata |
+| `GET` | `/llms.txt` | Agent-readable service guide |
+| `POST` | `/mcp` | Stateless MCP `2026-07-28` Streamable HTTP endpoint |
+| `GET` | `/api/mcp/tools` | Tool catalog (`profile=viewer\|agent\|admin`) |
+| `GET` / `POST` | `/api/nodes`, `/api/nodes/register` | Target node registration & capability negotiation |
+| `GET` / `POST` | `/api/leases`, `/api/leases/acquire`, `/api/leases/heartbeat` | Exclusive control lease management |
+| `GET` | `/api/adapters`, `/api/bridges`, `/api/audit`, `/api/fence` | Adapters, bridges, tamper-evident audit & fence state |
+| `POST` | `/api/safety/takeover` | Human takeover request/activity/release control |
+
+## Stateless MCP `2026-07-28` Usage
+
+```bash
+curl -fsS -X POST http://127.0.0.1:8806/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'MCP-Protocol-Version: 2026-07-28' \
+  -H 'Mcp-Method: tools/list' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+## Integration with `Sysruna/ereon`
+
+```bash
+export KEYHELM_URL=http://127.0.0.1:8806
+```
+
+## Repository Layout
+
+- `src/protocol/` — Binary framing, lossless tile codec, WebSocket relay
+- `src/adapters/` — Unified contract & terminal/desktop/external bridge adapters
+- `src/server/` — Broker HTTP/WS server, lease FSM, generation fence, MCP router, zero-trust policy, audit log, VNC proxy & store
+- `src/web/` — Zero-build browser VNC console
+- `scripts/check_licenses.mjs` — Zero-dependency & copyleft boundary gate
+- `docs/ARCHITECTURE.md` — Concise English architecture overview (`docs/00..04` hold extended design notes)
+- `tests/` — 206 Node.js unit & integration tests
+
+## Verification
+
+```bash
+node --test tests/*.test.mjs
+node scripts/check_licenses.mjs
+python3 tools/verify_contracts.py
+python3 tools/verify_license_zones.py
+```
+
+<!-- sysruna-ecosystem-v022 -->
+## Sysruna Agent-Native Control Plane (26 Modular Repositories)
+
+Every module in the **[Sysruna](https://github.com/Sysruna)** ecosystem is **100% standalone**, vendor-neutral, licensed under **Apache-2.0**, and shares **byte-pinned `v0.2.2` Draft 2020-12 JSON Schema contracts**, **RFC 9457 Problem Details**, and **stateless MCP `2026-07-28`**. Compose any subset independently or orchestrate all 25 downstream services behind [`Sysruna/ereon`](https://github.com/Sysruna/ereon).
+
+- **Identity & Secrets**: [`ufq-id`](https://github.com/Sysruna/ufq-id) · [`safedok`](https://github.com/Sysruna/safedok) · [`sigpass`](https://github.com/Sysruna/sigpass)
+- **Governance, Evaluation & Discovery**: [`rolemd`](https://github.com/Sysruna/rolemd) · [`vestmd`](https://github.com/Sysruna/vestmd) · [`agentapis`](https://github.com/Sysruna/agentapis) · [`toolskim`](https://github.com/Sysruna/toolskim) · [`gorigate`](https://github.com/Sysruna/gorigate) · [`spanproof`](https://github.com/Sysruna/spanproof)
+- **Memory & Routing**: [`memseal`](https://github.com/Sysruna/memseal) · [`wayve`](https://github.com/Sysruna/wayve) · [`fromfive`](https://github.com/Sysruna/fromfive)
+- **Execution, Browser, Voice, KVM & Alerts**: [`kaged`](https://github.com/Sysruna/kaged) · [`leowser`](https://github.com/Sysruna/leowser) · [`clearsip`](https://github.com/Sysruna/clearsip) · [`knokup`](https://github.com/Sysruna/knokup) · [`brefin`](https://github.com/Sysruna/brefin) · [`cellvane`](https://github.com/Sysruna/cellvane) · [`siftdex`](https://github.com/Sysruna/siftdex) · [`keyhelm`](https://github.com/Sysruna/keyhelm)
+- **Orchestration, Stage, Intents & Settlement**: [`ereon`](https://github.com/Sysruna/ereon) · [`syncdok`](https://github.com/Sysruna/syncdok) · [`relaypad`](https://github.com/Sysruna/relaypad) · [`vroker`](https://github.com/Sysruna/vroker) · [`mimeroom`](https://github.com/Sysruna/mimeroom) · [`podtap`](https://github.com/Sysruna/podtap)
+
+Indexes: [Portal (`www.sysruna.com/oss`)](https://www.sysruna.com/oss) · [Org Profile](https://github.com/Sysruna) · [OSS Benchmarks](https://github.com/Sysruna/.github/blob/main/docs/OSS_BENCHMARKS.md) · [`llms.txt`](https://www.sysruna.com/llms.txt)
+<!-- /sysruna-ecosystem-v022 -->
