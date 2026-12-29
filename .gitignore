@@ -1,0 +1,5 @@
+# Runtime data (connections.json, layouts.json with stored VNC passwords)
+# lives outside the repository by default (~/keyhelm-run/data); never commit it.
+data/
+*.local
+node_modules/

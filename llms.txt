@@ -1,0 +1,40 @@
+# KeyHelm
+
+> Zero-dependency Node.js KVM/VNC session broker with generation-fenced leases, human takeover, input failsafes, RBAC, and MCP routing.
+
+## Metadata
+- Repository: https://github.com/Sysruna/keyhelm
+- Portal: https://www.sysruna.com/oss/keyhelm
+- License: Apache-2.0
+- Contracts: 0.2.2
+- Default port: 8806 (`KEYHELM_PORT`)
+- Default bind: `127.0.0.1` (`KEYHELM_HOST`)
+- Data directory: `KEYHELM_DATA_DIR` (mode `0600` persistence for connection profiles and wall layouts)
+
+## Discovery Endpoints
+- `GET /health` — Liveness probe returning `{ ok, status, service, version, nodeCount }`
+- `GET /ready` — Readiness probe
+- `GET /.well-known/sysruna-service.json` — Service manifest and MCP tool index
+- `GET /.well-known/oauth-protected-resource` — Protected resource metadata (Bearer header)
+- `GET /llms.txt` — This machine-readable agent guide
+
+## Core Control Plane API
+- `GET /api/nodes` — List registered hardware/desktop/terminal adapter nodes
+- `POST /api/nodes/register` — Register a node validated by `AdapterRegistry`
+- `GET /api/leases` — Inspect active exclusive control leases and generation tokens
+- `POST /api/leases/acquire` — Acquire a fenced lease before sending keyboard or mouse input
+- `POST /api/leases/heartbeat` — Renew an active lease TTL
+- `GET /api/sessions` — Inspect WebSocket relay rooms and held key failsafe state
+- `/api/adapters`, `/api/bridges`, `/api/mcp` — Adapter catalog, external bridge control, and MCP router
+
+## Safety Rules for Agents
+1. Acquire a fenced lease before issuing any input command; handle `409 Conflict` when a human operator holds control.
+2. Respect `human_takeover` revocations immediately; never replay stale fencing tokens.
+3. Rely on `GET /.well-known/sysruna-service.json` as the single source of truth for service capabilities.
+4. Keep external GPL/AGPL KVM hardware isolated behind HTTP/WebSocket bridge boundaries.
+
+## Verification
+- `node --test tests/*.test.mjs`
+- `node scripts/check_licenses.mjs`
+- `python3 tools/verify_contracts.py`
+- `python3 tools/verify_license_zones.py`

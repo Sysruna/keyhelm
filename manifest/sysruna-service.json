@@ -1,0 +1,39 @@
+{
+  "name": "keyhelm",
+  "version": "0.2.2",
+  "status": "public",
+  "layer": "Routing, Discovery & Execution",
+  "runtime": "node22",
+  "license": "Apache-2.0",
+  "service_urn": "urn:x-sysruna:service:keyhelm:v1",
+  "repository": "https://github.com/Sysruna/keyhelm",
+  "homepage": "https://www.sysruna.com/oss/keyhelm",
+  "contracts_version": "0.2.2",
+  "port": 8806,
+  "standalone": true,
+  "msa_compatible": true,
+  "endpoints": {
+    "health": "/health",
+    "ready": "/ready",
+    "manifest": "/.well-known/sysruna-service.json",
+    "llms": "/llms.txt",
+    "oauth_protected_resource": "/.well-known/oauth-protected-resource",
+    "mcp": "/api/mcp",
+    "adapters": "/api/adapters",
+    "bridges": "/api/bridges",
+    "nodes": "/api/nodes",
+    "leases": "/api/leases"
+  },
+  "mcpTools": [
+    "keyhelm_list_nodes",
+    "keyhelm_acquire_lease",
+    "keyhelm_release_lease",
+    "keyhelm_send_input",
+    "keyhelm_human_takeover"
+  ],
+  "env": {
+    "host": "KEYHELM_HOST",
+    "port": "KEYHELM_PORT",
+    "data_dir": "KEYHELM_DATA_DIR"
+  }
+}

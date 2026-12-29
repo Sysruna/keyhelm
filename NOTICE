@@ -1,0 +1,7 @@
+KeyHelm
+Copyright 2026 Sysruna Contributors
+
+This product includes software developed at Sysruna (https://github.com/Sysruna/keyhelm).
+Licensed under the Apache License, Version 2.0.
+External GPL/AGPL hardware bridges (e.g. PiKVM, JetKVM, LibVNCServer) are strictly
+communicated with over HTTP/WebSocket protocol boundaries and are never linked or vendored.

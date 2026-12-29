@@ -1,0 +1,20 @@
+{
+  "name": "@sysruna/keyhelm",
+  "version": "0.2.2",
+  "description": "Zero-dependency KVM/VNC session broker with fenced leases, human takeover, and MCP routing",
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sysruna/keyhelm.git"
+  },
+  "homepage": "https://www.sysruna.com/oss/keyhelm",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server/broker.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "check:licenses": "node scripts/check_licenses.mjs"
+  }
+}
