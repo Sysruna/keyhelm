@@ -5,7 +5,7 @@
 Target-Agnostic, Zero-Install, 60Hz Browser Software KVM.
 
 ## Structure
-- `docs/` — Architecture, Protocol, Universal Adapter (`pi-kvm` / `PHY-AI-Gateway`), Multi-Tenant Lease & Billing, WBS
+- `docs/` — Architecture, Protocol, Universal Adapter (`pi-kvm` / `External Video/HID Bridge`), Multi-Tenant Lease & Billing, WBS
 - `src/protocol/framing.mjs` — 16-byte binary packet header (`version`, `msg_type`, `flags`, `seq_no`, `pts_us`)
 - `src/server/broker.mjs` — Control & Data Plane server (HTTP + Binary Framing)
 - `src/server/vnc_store.mjs` / `vnc_proxy.mjs` / `vnc_des.mjs` — VNC 연결 프로필·레이아웃 저장, RFB WebSocket 프록시(서버 측 VNC DES 인증, 뷰온리 필터)

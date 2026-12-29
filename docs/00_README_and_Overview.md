@@ -2,7 +2,7 @@
 
 - **서비스명**: KeyHelm (에테르KVM)
 - **슬로건**: Zero-Install, Native-Feel, Universal KVM in Your Browser
-- **목적**: 특정 하드웨어나 운영체제에 종속되지 않고, 터미널·데스크톱·외부 영상/입력 브릿지(`pi-kvm` / `PHY-AI-Gateway` 등) 모든 제어 대상을 브라우저 단일 진입점으로 통합하는 서버 중심 초저지연·다중 접속·유료화 대응 소프트웨어 KVM 설계 기준서.
+- **목적**: 특정 하드웨어나 운영체제에 종속되지 않고, 터미널·데스크톱·외부 영상/입력 브릿지(`pi-kvm` / `External Video/HID Bridge` 등) 모든 제어 대상을 브라우저 단일 진입점으로 통합하는 서버 중심 초저지연·다중 접속·유료화 대응 소프트웨어 KVM 설계 기준서.
 
 ---
 
@@ -13,7 +13,7 @@
    - 모든 노드는 표준 `NodeAdapter` 인터페이스를 통해 자신의 능력치(`Capability`: 해상도, FPS, 코덱, 입력 방식, 물리 모드 지원 여부 등)를 동적으로 선언·협상한다.
 2. **서버 구동 + 엣지 클라이언트 구조 (Server-Driven & Edge Client)**
    - **KeyHelm 서버**가 인증·테넌트·세션 브로커·Lease 락·릴레이·감사 로그를 총괄한다.
-   - `pi4`(`PHY-AI-Gateway`)를 포함한 각 호스트/게이트웨이는 서버로 아웃바운드 연결을 맺는 **클라이언트(Target Node Agent)** 로 동작한다.
+   - `pi4`(`External Video/HID Bridge`)를 포함한 각 호스트/게이트웨이는 서버로 아웃바운드 연결을 맺는 **클라이언트(Target Node Agent)** 로 동작한다.
 3. **로컬·직결 최우선 (Local-First & Hybrid Relay)**
    - LAN/VPN/P2P 직결 가능 구간은 중계 서버 없이 연결해 15~25ms급 초저지연을 달성한다.
    - NAT/방화벽 우회가 필요한 외부 구간만 경량 릴레이를 사용하며, 릴레이 트래픽을 과금·쿼터 기준으로 삼는다.
@@ -31,7 +31,7 @@
 | --- | --- |
 | `00_README_and_Overview.md` | 서비스 비전, 아키텍처 개요, 서버-클라이언트 관계, 오픈소스/유료 경계 |
 | `01_Protocol_and_Media_Engine.md` | WebTransport/WebRTC/WS 전송, 16B 헤더, 60Hz 적응형 듀얼 모드, 4단계 거버너, 입력 엔진 |
-| `02_Universal_Adapter_and_PiKVM_Integration.md` | `NodeAdapter` 규격, Capability 협상, `pi-kvm`/`PHY-AI-Gateway` 클라이언트 연계 설계 |
+| `02_Universal_Adapter_and_PiKVM_Integration.md` | `NodeAdapter` 규격, Capability 협상, `pi-kvm`/`External Video/HID Bridge` 클라이언트 연계 설계 |
 | `03_MultiTenant_Lease_and_Billing.md` | 다중 접속 RBAC, Lease 상태머신, PostgreSQL 스키마, Free/Pro/Team 과금 및 소프트 스로틀 |
 | `04_Development_Roadmap_and_WBS.md` | Phase 1~5 모듈형 WBS, 정량 DoD, 주기적 자동 개발(modular CI + automated checks) 운영 기준 |
 

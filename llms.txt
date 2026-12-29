@@ -25,7 +25,7 @@
 - `POST /api/leases/acquire` — Acquire a fenced lease before sending keyboard or mouse input
 - `POST /api/leases/heartbeat` — Renew an active lease TTL
 - `GET /api/sessions` — Inspect WebSocket relay rooms and held key failsafe state
-- `/api/adapters`, `/api/bridges`, `/api/mcp` — Adapter catalog, external bridge control, and MCP router
+- `/api/adapters`, `/api/bridges`, `/mcp` (`MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`, `Mcp-Name`) and `GET /api/mcp/tools` — Adapter catalog, external bridge control, and MCP router
 
 ## Safety Rules for Agents
 1. Acquire a fenced lease before issuing any input command; handle `409 Conflict` when a human operator holds control.

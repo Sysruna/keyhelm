@@ -94,16 +94,6 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
       return;
     }
 
-    if (req.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({
-        resource: 'urn:x-sysruna:service:keyhelm:v1',
-        bearer_methods_supported: ['header'],
-        authorization_servers: []
-      }));
-      return;
-    }
-
     if (req.method === 'GET' && url.pathname === '/llms.txt') {
       const fp = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../llms.txt');
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });

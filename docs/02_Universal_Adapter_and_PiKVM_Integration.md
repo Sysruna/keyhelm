@@ -1,4 +1,4 @@
-# 02. 범용 타깃 노드 어댑터 및 `pi-kvm`(`PHY-AI-Gateway`) 연계 규격
+# 02. 범용 타깃 노드 어댑터 및 `pi-kvm`(`External Video/HID Bridge`) 연계 규격
 
 ## 1. 타깃 노드 추상화 원칙
 
@@ -12,7 +12,7 @@ KeyHelm은 제어 대상의 물리적 형태나 운영체제를 가정하지 않
 | --- | --- | --- | --- |
 | **1. Terminal / Session** | PTY, 원격 셸, 직렬 콘솔 | UTF-8 텍스트/ANSI 스트림 (`xterm.js`) | 초저대역폭 서버 관리, CLI 자동화 |
 | **2. Desktop / Display** | OS 컴포지터, 가상 프레임버퍼, 기존 원격 프로토콜 래핑 | 적응형 듀얼 모드 (H.264/AV1 + 무손실 타일) | 일반 데스크톱, 클라우드 VM, 개발 환경 |
-| **3. External Video / HID Bridge** | 외부 영상 캡처 + 외부 HID 신호 주입기 (`pi-kvm` / `PHY-AI-Gateway`) | 하드웨어 캡처 스트림 + 물리 키보드/마우스 신호 | 비침습 원격 제어, BIOS/UEFI, OS 장애 복구 |
+| **3. External Video / HID Bridge** | 외부 영상 캡처 + 외부 HID 신호 주입기 (`pi-kvm` / `External Video/HID Bridge`) | 하드웨어 캡처 스트림 + 물리 키보드/마우스 신호 | 비침습 원격 제어, BIOS/UEFI, OS 장애 복구 |
 
 ---
 
@@ -65,12 +65,12 @@ interface NodeAdapter {
 
 ---
 
-## 5. `pi-kvm` (`PHY-AI-Gateway V2.1`) 클라이언트 연계 설계
+## 5. `pi-kvm` (`External Video/HID Bridge`) 클라이언트 연계 설계
 
-기존 `pi4`에서 동작 중인 `PHY-AI-Gateway V2.1`은 KeyHelm의 **External Video / HID Bridge 클라이언트**로 통합 연계된다.
+기존 `pi4`에서 동작 중인 `External Video/HID Bridge`은 KeyHelm의 **External Video / HID Bridge 클라이언트**로 통합 연계된다.
 
 1. **연결 방향 (Outbound Client)**
-   - `pi4`(`sysruna_live_gateway.py` 또는 경량 브릿지 데몬)가 KeyHelm 서버로 아웃바운드 WebTransport/WebSocket 연결을 유지한다.
+   - `pi4`(`external_bridge_agent.py` 또는 경량 브릿지 데몬)가 KeyHelm 서버로 아웃바운드 WebTransport/WebSocket 연결을 유지한다.
    - NAT/방화벽 뒤에 있는 `pi4`도 별도 포트포워딩 없이 서버에 등록되어 브라우저 단일 화면에서 제어 가능해진다.
 2. **하드웨어 철학 및 3대 모드 보존**
    - **비침습성(Non-Invasive)**: 대상 PC 소프트웨어 설치 0% 유지.
@@ -78,4 +78,4 @@ interface NodeAdapter {
    - **USB OTG HID (`hid.usb0` / `hid.usb1`)**: KeyHelm 표준 입력 패킷(`0x10`)을 `pi4`의 `libcomposite` HID 리포트로 변환 주입하고, `releaseAllInputs()` 시 `0x00` 클리어 패킷을 즉시 전송한다.
 3. **Dual-Res ROI & AI 관제 연계**
    - `pi4`가 수행하는 `320x180` 공간 차분 + 정지 유지(Dwell Time) 필터 + `1080p ROI` 무손실 크롭 결과를 KeyHelm의 `LosslessTile(0x03)` 패킷으로 그대로 매핑해 대역폭을 절감한다.
-   - AI 관제(OCR 없는 OpenCV 앵커 매칭 / `Sysruna-Link` 3-Tier 라우팅 / PII 마스킹)는 `pi4` 엣지 또는 KeyHelm 서버 측 Observer 파이프라인과 병행 운용한다.
+   - AI 관제(OCR 없는 OpenCV 앵커 매칭 / `3-Tier Edge` 3-Tier 라우팅 / PII 마스킹)는 `pi4` 엣지 또는 KeyHelm 서버 측 Observer 파이프라인과 병행 운용한다.

@@ -24,4 +24,4 @@ KeyHelm is a zero-dependency Node.js KVM/VNC session broker with fenced input le
 - `GET /llms.txt`
 - `GET /api/nodes`, `POST /api/nodes/register`
 - `GET /api/leases`, `POST /api/leases/acquire`, `POST /api/leases/heartbeat`
-- `GET /api/sessions`, `/api/adapters`, `/api/bridges`, `/api/mcp`
+- `GET /api/sessions`, `/api/adapters`, `/api/bridges`, `/mcp` (`MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`, `Mcp-Name`) and `GET /api/mcp/tools`
