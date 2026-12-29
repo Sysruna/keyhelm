@@ -1,5 +1,5 @@
 // ExternalBridgeAdapter — 3계열(pi4 아웃바운드 External Video/HID Bridge) 어댑터 (P3-02)
-// 설계서 02_Universal_Adapter_and_PiKVM_Integration.md §5 (PHY-AI-Gateway / pi-kvm 연계).
+// 설계서 02_Universal_Adapter_and_PiKVM_Integration.md §5 (External Video/HID Bridge / pi-kvm 연계).
 //
 // pi4 는 캡쳐보드(외부 영상)와 USB HID 에뮬레이터를 들고 **스스로 서버로 접속(아웃바운드)**한다.
 // 서버는 그 연결을 링크로 등록하고, 링크가 살아 있는 동안에만 영상 수신·입력 주입을 허용한다.

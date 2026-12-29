@@ -16,7 +16,7 @@
 - **핵심 모듈**: Dirty Ratio 기반 동적 스트림 ↔ QOI/WebP 무손실 타일 전환, CopyRect 스크롤 벡터화, 텔레메트리 피드백, 4단계 티어 거버너(비대칭 히스테리시스).
 - **완료 기준 (DoD)**: `tc netem` 패킷 유실 3% 주입 시 2프레임 내 티어 하향 및 입력 지연 유지, 복구 5초 후 자동 상향.
 
-### Phase 3. 범용 어댑터 & `pi-kvm`(`PHY-AI-Gateway`) 클라이언트 연계
+### Phase 3. 범용 어댑터 & `pi-kvm`(`External Video/HID Bridge`) 클라이언트 연계
 - **목표**: 기기·OS 비종속 3대 어댑터 계열 통합 및 `edge-node` 클라이언트 연결.
 - **핵심 모듈**: `NodeAdapter` 표준 인터페이스, Capability 핸드셰이크, Terminal(`xterm.js`)·Desktop 어댑터, `edge-node` 아웃바운드 브릿지 클라이언트(HDMI 캡처/USB OTG HID/`Live-Pass`·`Air-Work` 모드/Dual-Res ROI 연계).
 - **완료 기준 (DoD)**: 단일 브라우저 탭에서 3가지 계열 노드를 동일 프로토콜로 전환·제어 성공.
@@ -33,7 +33,7 @@
 
 ---
 
-## 2. 주기적 자동 개발 파이프라인 운영 기준 (`PHY-AI-Gateway` 벤치마킹)
+## 2. 주기적 자동 개발 파이프라인 운영 기준 (`External Video/HID Bridge` 벤치마킹)
 
 
 1. **실행 구조**: `systemd` 타이머(1시간 주기) + `flock -n autodev.lock` 중복 실행 방지 + `timeout 40m` 예산 제한, 사이클당 1건만 처리.
