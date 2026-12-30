@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim
+FROM node:26-bookworm-slim
 WORKDIR /app
 RUN mkdir -p /data && chown 1000:1000 /data
 COPY --chown=1000:1000 package.json llms.txt NOTICE LICENSE ./
