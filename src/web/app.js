@@ -10,7 +10,8 @@ const STORAGE_KEY = 'keyhelm.wall.v2';
 const DIMS_CACHE_KEY = 'keyhelm.dims.v1';
 const DEFAULT_PORTS = { vnc: 5900, ssh: 22, rdp: 3389 };
 const DEFAULT_WALL = () => ({ preset: 'auto', tiles: [], z: 1, maxTileId: null });
-const BAR_H = 30;
+const BAR_H = 26;
+const EFF_BAR_H = BAR_H + 2; // 26px tile-bar + 2px top/bottom 1px tiled border
 
 const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -521,73 +522,120 @@ function pickBestGrid(count, zoneW, zoneH, targetAspect) {
   return { cols: bestCols, rows: bestRows };
 }
 
+function packWeightedZone(zx, zy, zw, zh, group, cols, barH, alignX = 'center', alignY = 'center') {
+  const n = group.length;
+  if (!n || zw <= 0 || zh <= 0) return { rects: [], area: -1 };
+  const safeCols = Math.max(1, Math.min(cols, n));
+  const rows = [];
+  for (let i = 0; i < n; i += safeCols) rows.push(group.slice(i, i + safeCols));
+  if (zh <= (barH + 40) * rows.length) return { rects: [], area: -1 };
+
+  const natH = rows.map((r) => zw / Math.max(0.05, r.reduce((s, it) => s + it.asp, 0)));
+  const totalNatH = natH.reduce((s, h) => s + h, 0) || 1;
+  const availH = zh - barH * rows.length;
+  const scale = Math.min(1, availH / totalNatH);
+  const blockH = totalNatH * scale + barH * rows.length;
+
+  let curY = alignY === 'bottom' ? (zy + zh - blockH)
+    : (alignY === 'top' ? zy : (zy + (zh - blockH) / 2));
+  const rects = [];
+  let area = 0;
+  for (let rIdx = 0; rIdx < rows.length; rIdx += 1) {
+    const r = rows[rIdx];
+    const dh = natH[rIdx] * scale;
+    const dw = zw * scale;
+    let curX = alignX === 'right' ? (zx + zw - dw)
+      : (alignX === 'left' ? zx : (zx + (zw - dw) / 2));
+    const sumAsp = r.reduce((s, it) => s + it.asp, 0) || 1;
+    const th = dh + barH;
+    for (const it of r) {
+      const tw = dw * (it.asp / sumAsp);
+      rects.push({ t: it.t, x: curX, y: curY, w: tw, h: th });
+      area += tw * dh;
+      curX += tw;
+    }
+    curY += th;
+  }
+  return { rects, area };
+}
+
 function applySmartAutoLayout() {
   const n = wallState.tiles.length;
   if (!n) return;
   const wallW = wallEl.clientWidth || window.innerWidth - 300 || 1280;
   const wallH = wallEl.clientHeight || window.innerHeight - 50 || 780;
 
-  const portraits = [];
-  const landscapes = [];
-  for (const t of wallState.tiles) {
-    const asp = getEffectiveAspect(t);
-    if (asp < 0.85) portraits.push({ t, asp });
-    else landscapes.push({ t, asp });
+  const items = wallState.tiles.map((t) => ({ t, asp: Math.max(0.2, Math.min(5, getEffectiveAspect(t))) }));
+  const portraits = items.filter((it) => it.asp < 0.85);
+  const landscapes = items.filter((it) => it.asp >= 0.85);
+
+  let bestArea = -1;
+  let bestRects = null;
+  const consider = (rects, area) => {
+    if (area > bestArea && rects.length === n) {
+      bestArea = area;
+      bestRects = rects;
+    }
+  };
+
+  const desc = [...items].sort((a, b) => b.asp - a.asp);
+  for (const arr of [items, desc]) {
+    for (let cols = 1; cols <= n; cols += 1) {
+      const r = packWeightedZone(0, 0, wallW, wallH, arr, cols, EFF_BAR_H, 'center', 'center');
+      consider(r.rects, r.area);
+    }
   }
 
   if (portraits.length > 0 && landscapes.length > 0) {
-    const pRows = portraits.length >= 4 ? 2 : 1;
-    const pCols = Math.ceil(portraits.length / pRows);
-    const avgPAsp = portraits.reduce((s, p) => s + p.asp, 0) / portraits.length;
-    const idealColW = ((wallH / pRows - BAR_H) * avgPAsp) / Math.max(1, wallW);
-    const pZoneW = Math.max(0.22, Math.min(0.56, idealColW * pCols));
-    const lZoneW = 1 - pZoneW;
+    // Side-by-side: landscapes flush right | portraits flush left
+    for (let lc = 1; lc <= landscapes.length; lc += 1) {
+      for (let pc = 1; pc <= portraits.length; pc += 1) {
+        for (let pct = 16; pct <= 84; pct += 2) {
+          const pw = wallW * (pct / 100);
+          const lw = wallW - pw;
+          const r1 = packWeightedZone(0, 0, lw, wallH, landscapes, lc, EFF_BAR_H, 'right', 'center');
+          if (r1.area <= 0) continue;
+          const r2 = packWeightedZone(lw, 0, pw, wallH, portraits, pc, EFF_BAR_H, 'left', 'center');
+          if (r2.area <= 0) continue;
+          consider(r1.rects.concat(r2.rects), r1.area + r2.area);
+        }
+      }
+    }
+    // Top-bottom: landscapes flush bottom / portraits flush top (ideal for portrait tablets)
+    for (let lc = 1; lc <= landscapes.length; lc += 1) {
+      for (let pc = 1; pc <= portraits.length; pc += 1) {
+        for (let pct = 18; pct <= 84; pct += 2) {
+          const ph = wallH * (pct / 100);
+          const lh = wallH - ph;
+          const r1 = packWeightedZone(0, 0, wallW, lh, landscapes, lc, EFF_BAR_H, 'center', 'bottom');
+          if (r1.area <= 0) continue;
+          const r2 = packWeightedZone(0, lh, wallW, ph, portraits, pc, EFF_BAR_H, 'center', 'top');
+          if (r2.area <= 0) continue;
+          consider(r1.rects.concat(r2.rects), r1.area + r2.area);
+        }
+      }
+    }
+  }
 
-    const avgLAsp = landscapes.reduce((s, l) => s + l.asp, 0) / landscapes.length;
-    const lGrid = pickBestGrid(landscapes.length, wallW * lZoneW, wallH, avgLAsp);
-    const lw = lZoneW / lGrid.cols;
-    const lh = 1 / lGrid.rows;
-    landscapes.forEach((item, i) => {
-      item.t.x = (i % lGrid.cols) * lw;
-      item.t.y = Math.floor(i / lGrid.cols) * lh;
-      item.t.w = lw;
-      item.t.h = lh;
-    });
-
-    const pw = pZoneW / pCols;
-    const ph = 1 / pRows;
-    portraits.forEach((item, i) => {
-      item.t.x = lZoneW + (i % pCols) * pw;
-      item.t.y = Math.floor(i / pCols) * ph;
-      item.t.w = pw;
-      item.t.h = ph;
-    });
+  if (bestRects) {
+    for (const r of bestRects) {
+      r.t.x = Math.max(0, Math.min(1, r.x / wallW));
+      r.t.y = Math.max(0, Math.min(1, r.y / wallH));
+      r.t.w = Math.max(0.05, Math.min(1 - r.t.x, r.w / wallW));
+      r.t.h = Math.max(0.05, Math.min(1 - r.t.y, r.h / wallH));
+    }
     return;
   }
 
-  if (portraits.length > 0) {
-    const pRows = portraits.length >= 5 ? 2 : 1;
-    const pCols = Math.ceil(portraits.length / pRows);
-    const pw = 1 / pCols;
-    const ph = 1 / pRows;
-    portraits.forEach((item, i) => {
-      item.t.x = (i % pCols) * pw;
-      item.t.y = Math.floor(i / pCols) * ph;
-      item.t.w = pw;
-      item.t.h = ph;
-    });
-    return;
-  }
-
-  const avgLAsp = landscapes.reduce((s, l) => s + l.asp, 0) / Math.max(1, landscapes.length);
-  const grid = pickBestGrid(landscapes.length, wallW, wallH, avgLAsp);
+  // Fallback equal grid if viewport is too tiny for exact solver
+  const grid = pickBestGrid(n, wallW, wallH, 16 / 9);
   const cw = 1 / grid.cols;
   const ch = 1 / grid.rows;
-  landscapes.forEach((item, i) => {
-    item.t.x = (i % grid.cols) * cw;
-    item.t.y = Math.floor(i / grid.cols) * ch;
-    item.t.w = cw;
-    item.t.h = ch;
+  wallState.tiles.forEach((t, i) => {
+    t.x = (i % grid.cols) * cw;
+    t.y = Math.floor(i / grid.cols) * ch;
+    t.w = cw;
+    t.h = ch;
   });
 }
 
@@ -701,15 +749,19 @@ function renderMobileTabs() {
 }
 
 function applyAllTileGeometry() {
+  const mobile = isMobileViewport();
+  wallEl.classList.toggle('is-tiled', !mobile && wallState.preset !== 'free');
   for (const t of wallState.tiles) {
     const rt = tiles.get(t.id);
     if (!rt) continue;
     const maximized = wallState.maxTileId === t.id;
+    const asp = getEffectiveAspect(t);
     rt.el.classList.toggle('maximized', maximized);
-    rt.el.classList.toggle('is-portrait', getEffectiveAspect(t) < 0.85);
+    rt.el.classList.toggle('is-portrait', asp < 0.85);
+    rt.el.style.setProperty('--media-ar', asp.toFixed(4));
     rt.el.classList.toggle('focused', t.id === activeTileId);
     rt.el.classList.toggle('mobile-active', t.id === activeTileId);
-    if (!maximized && !isMobileViewport()) {
+    if (!maximized && !mobile) {
       rt.el.style.left = `${t.x * 100}%`;
       rt.el.style.top = `${t.y * 100}%`;
       rt.el.style.width = `${t.w * 100}%`;
@@ -854,6 +906,7 @@ function createTileEl(state, conn, kind, opts = {}) {
   const el = document.createElement('div');
   el.className = 'tile';
   el.dataset.tileId = state.id;
+  el.dataset.kind = kind;
   el.innerHTML = `
     <div class="tile-bar">
       <span class="tile-led" data-state="connecting" title="연결 상태"></span>
@@ -983,8 +1036,10 @@ function onTileMediaResize(rt, w, h) {
   if (sizeEl && rt.status === 'connected') {
     sizeEl.textContent = `${w}×${h}${h > w ? ' 📱' : ''}`;
   }
-  const newPortrait = getEffectiveAspect(rt.state) < 0.85;
-  if ((!hadDims || prevPortrait !== newPortrait) && wallState.preset === 'auto') {
+  const newAsp = getEffectiveAspect(rt.state);
+  rt.el.style.setProperty('--media-ar', newAsp.toFixed(4));
+  const newPortrait = newAsp < 0.85;
+  if ((!hadDims || prevPortrait !== newPortrait || Math.abs(prevAsp - newAsp) > 0.03) && wallState.preset === 'auto') {
     applyGridPositions();
     applyAllTileGeometry();
     saveLayoutLocal();
@@ -1706,19 +1761,24 @@ function bindUI() {
   formEl.addEventListener('submit', submitDialog);
   globalVoBtn.addEventListener('click', toggleGlobalViewOnly);
 
-  window.addEventListener('resize', () => {
+  const relayoutNow = () => {
     clearTimeout(resizeRelayoutTimer);
     resizeRelayoutTimer = setTimeout(() => {
       if (wallState.preset === 'auto') {
         applyGridPositions();
         applyAllTileGeometry();
       } else {
+        wallEl.classList.toggle('is-tiled', !isMobileViewport() && wallState.preset !== 'free');
         for (const rt of tiles.values()) {
           if (rt.kind === 'vnc' || rt.kind === 'rdp') applyCanvasRotation(rt);
         }
       }
-    }, 120);
-  });
+    }, 80);
+  };
+  window.addEventListener('resize', relayoutNow);
+  if (typeof ResizeObserver === 'function' && wallEl) {
+    new ResizeObserver(relayoutNow).observe(wallEl);
+  }
   window.addEventListener('beforeunload', () => {
     for (const rt of tiles.values()) {
       if (rt.reconnectTimer) { clearTimeout(rt.reconnectTimer); rt.reconnectTimer = null; }
