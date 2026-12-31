@@ -77,6 +77,8 @@ test('broker serves /console, /ssh_term.js, and /api/connections/:id/rdp-file wi
 
     const tileJsRes = await fetch(`${base}/stream_tile.js`);
     assert.equal(tileJsRes.status, 200);
+    const tileJs = await tileJsRes.text();
+    assert.match(tileJs, /inputmode.*none/);
 
     const vkbdJsRes = await fetch(`${base}/vkbd_chat.js`);
     assert.equal(vkbdJsRes.status, 200);
@@ -88,6 +90,9 @@ test('broker serves /console, /ssh_term.js, and /api/connections/:id/rdp-file wi
     assert.match(rootHtml, /id="proto-filters"/);
     assert.match(rootHtml, /data-preset="cols"/);
     assert.match(rootHtml, /id="vkbd"/);
+    assert.match(rootHtml, /id="vkbd-blur"/);
+    assert.match(rootHtml, /interactive-widget=resizes-content/);
+    assert.match(rootHtml, /body\.kbd-open/);
     assert.match(rootHtml, /id="chat-drawer"/);
     assert.match(rootHtml, /id="mobile-tabs"/);
 

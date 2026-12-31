@@ -54,12 +54,13 @@ export class AgentStreamClient {
     this.dragLock = false;
     this.touchState = null;
     this.lastTapAt = 0;
+    this.isCoarse = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
     this.inputMode = (() => {
       try {
         const s = localStorage.getItem('kh_input_mode');
         if (s === 'mouse' || s === 'touch') return s;
       } catch {}
-      return window.matchMedia?.('(pointer: coarse)')?.matches ? 'touch' : 'mouse';
+      return this.isCoarse ? 'touch' : 'mouse';
     })();
 
     this._buildDom();
@@ -93,6 +94,7 @@ export class AgentStreamClient {
     this.ime.setAttribute('autocomplete', 'off');
     this.ime.setAttribute('autocorrect', 'off');
     this.ime.setAttribute('spellcheck', 'false');
+    if (this.isCoarse) this.ime.setAttribute('inputmode', 'none');
     this.ime.setAttribute('aria-label', `${this.host.label || this.nodeId} 원격 입력`);
 
     this.vCursor = document.createElement('div');
@@ -379,7 +381,7 @@ export class AgentStreamClient {
       return;
     }
     await this._issueAndConnect(v ? 'viewer' : 'human');
-    if (!v) {
+    if (!v && !this.isCoarse) {
       try { this.ime.focus({ preventScroll: true }); } catch {}
     }
   }
@@ -465,6 +467,16 @@ export class AgentStreamClient {
     this.vCursor.style.top = `${bh / 2 + dy}px`;
   }
 
+  setNativeKeyboard(enabled) {
+    if (enabled) {
+      this.ime.setAttribute('inputmode', 'text');
+      try { this.ime.focus({ preventScroll: true }); } catch {}
+    } else {
+      if (this.isCoarse) this.ime.setAttribute('inputmode', 'none');
+      try { this.ime.blur(); } catch {}
+    }
+  }
+
   toggleInputMode() {
     this.inputMode = this.inputMode === 'touch' ? 'mouse' : 'touch';
     try { localStorage.setItem('kh_input_mode', this.inputMode); } catch {}
@@ -473,7 +485,9 @@ export class AgentStreamClient {
       this.sendInput({ cmd: 'up', x: this.vCur.x, y: this.vCur.y, button: 'left' });
     }
     this._placeVirtualCursor();
-    this.ime.focus({ preventScroll: true });
+    if (!this.isCoarse) {
+      try { this.ime.focus({ preventScroll: true }); } catch {}
+    }
     return this.inputMode;
   }
 
@@ -553,7 +567,9 @@ export class AgentStreamClient {
       this.sendInput({ cmd: 'move', x: p.x, y: p.y });
     });
     this.ime.addEventListener('pointerdown', (ev) => {
-      try { this.ime.focus({ preventScroll: true }); } catch {}
+      if (ev.pointerType !== 'touch' && !this.isCoarse) {
+        try { this.ime.focus({ preventScroll: true }); } catch {}
+      }
       if (!this.controlling) {
         this._showBanner('읽기 전용 모드 — 상단 👁️ 버튼을 눌러 제어 가능으로 전환하세요', true);
         return;
@@ -585,7 +601,6 @@ export class AgentStreamClient {
     this.ime.addEventListener('touchstart', (ev) => {
       if (this.inputMode !== 'touch' || !this.controlling) return;
       ev.preventDefault();
-      try { this.ime.focus({ preventScroll: true }); } catch {}
       const t0 = ev.touches[0];
       if (ev.touches.length === 1) {
         const lpTimer = setTimeout(() => {

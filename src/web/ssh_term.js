@@ -97,10 +97,24 @@ export class SshTermClient {
   }
 
   _bindEvents() {
-    this.root.addEventListener('pointerdown', () => {
+    let tapDown = null;
+    this.root.addEventListener('pointerdown', (e) => {
       if (window.getSelection()?.toString()) return;
+      if (e.pointerType === 'touch') {
+        tapDown = { x: e.clientX, y: e.clientY };
+        return;
+      }
       try { this.ime.focus({ preventScroll: true }); } catch { this.ime.focus(); }
     });
+    this.root.addEventListener('pointerup', (e) => {
+      if (e.pointerType !== 'touch' || !tapDown) return;
+      const dist = Math.hypot(e.clientX - tapDown.x, e.clientY - tapDown.y);
+      tapDown = null;
+      if (dist < 10 && !window.getSelection()?.toString()) {
+        try { this.ime.focus({ preventScroll: true }); } catch { this.ime.focus(); }
+      }
+    });
+    this.root.addEventListener('pointercancel', () => { tapDown = null; });
     this.ime.addEventListener('compositionstart', () => { this.composing = true; });
     this.ime.addEventListener('compositionend', (e) => {
       this.composing = false;

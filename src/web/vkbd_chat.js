@@ -87,6 +87,14 @@ export function initVkbdAndChat(bridge) {
 
   btnVkbd?.addEventListener('click', () => setVkbdOpen(Boolean(vkbd?.hidden)));
   document.getElementById('vkbd-close')?.addEventListener('click', () => setVkbdOpen(false));
+  document.getElementById('vkbd-blur')?.addEventListener('click', () => {
+    vkbdInput?.blur?.();
+    document.activeElement?.blur?.();
+  });
+  document.getElementById('chat-kbd-close')?.addEventListener('click', () => {
+    chatInput?.blur?.();
+    document.activeElement?.blur?.();
+  });
 
   vkbd?.querySelectorAll('[data-mod]').forEach((btn) => {
     btn.addEventListener('click', () => {

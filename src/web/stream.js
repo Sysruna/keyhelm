@@ -55,13 +55,15 @@
   let isComposing = false;
   let lastMove = 0;
   let activeTransport = 'idle';
+  const isCoarse = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+  if (isCoarse && imeSink) imeSink.setAttribute('inputmode', 'none');
   // Mouse vs Touch/Trackpad mode (persisted, auto-selects touch on coarse-pointer mobile)
   let inputMode = (() => {
     try {
       const saved = localStorage.getItem('kh_input_mode');
       if (saved === 'mouse' || saved === 'touch') return saved;
     } catch {}
-    return window.matchMedia?.('(pointer: coarse)')?.matches ? 'touch' : 'mouse';
+    return isCoarse ? 'touch' : 'mouse';
   })();
   let vCur = { x: 0.5, y: 0.5 };
   let dragLock = false;
@@ -405,7 +407,7 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
 
     if (controlling) {
       openInputWs(data.host, ticket);
-      imeSink.focus({ preventScroll: true });
+      if (!isCoarse) imeSink.focus({ preventScroll: true });
     } else {
       closeInputWs();
     }
@@ -500,7 +502,7 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
     sendInput({ cmd: 'move', x: p.x, y: p.y });
   });
   imeSink.addEventListener('pointerdown', (ev) => {
-    imeSink.focus({ preventScroll: true });
+    if (ev.pointerType !== 'touch' && !isCoarse) imeSink.focus({ preventScroll: true });
     if (!controlling || (inputMode === 'touch' && ev.pointerType === 'touch')) return;
     const p = normalizedCoords(ev);
     vCur = p;
@@ -522,7 +524,6 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
   imeSink.addEventListener('touchstart', (ev) => {
     if (inputMode !== 'touch' || !controlling) return;
     ev.preventDefault();
-    imeSink.focus({ preventScroll: true });
     const t0 = ev.touches[0];
     if (ev.touches.length === 1) {
       const lpTimer = setTimeout(() => {

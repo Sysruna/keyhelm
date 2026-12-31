@@ -1687,7 +1687,61 @@ function bindUI() {
   });
 }
 
+function setupVisualViewportSync() {
+  const root = document.documentElement;
+  let baselineH = window.innerHeight || 0;
+  let lastOrientation = window.innerWidth > window.innerHeight ? 'land' : 'port';
+
+  const isTextInputFocused = () => {
+    const ae = document.activeElement;
+    if (!ae) return false;
+    const tag = ae.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA') return false;
+    if (ae.readOnly || ae.disabled) return false;
+    if ((ae.getAttribute('inputmode') || '').toLowerCase() === 'none') return false;
+    return true;
+  };
+
+  const apply = () => {
+    const curOrientation = window.innerWidth > window.innerHeight ? 'land' : 'port';
+    if (curOrientation !== lastOrientation) {
+      lastOrientation = curOrientation;
+      baselineH = window.innerHeight || 0;
+    }
+    const vv = window.visualViewport;
+    const h = vv ? vv.height : window.innerHeight;
+    const top = vv ? vv.offsetTop : 0;
+    if (h > baselineH) baselineH = h;
+    root.style.setProperty('--vvh', `${Math.round(h)}px`);
+    root.style.setProperty('--vvt', `${Math.round(top)}px`);
+    const mobile = isMobileViewport();
+    const kbdOpen = mobile && ((baselineH - h) > 110 || isTextInputFocused());
+    const changed = document.body.classList.contains('kbd-open') !== kbdOpen;
+    document.body.classList.toggle('kbd-open', kbdOpen);
+    if (mobile && top > 0 && kbdOpen) {
+      try { window.scrollTo(0, 0); } catch {}
+    }
+    if (changed) {
+      requestAnimationFrame(() => {
+        for (const rt of tiles.values()) {
+          if (rt.kind === 'vnc' || rt.kind === 'rdp') applyCanvasRotation(rt);
+        }
+      });
+    }
+  };
+
+  apply();
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', apply);
+    window.visualViewport.addEventListener('scroll', apply);
+  }
+  window.addEventListener('resize', apply);
+  document.addEventListener('focusin', () => setTimeout(apply, 60));
+  document.addEventListener('focusout', () => setTimeout(apply, 120));
+}
+
 async function init() {
+  setupVisualViewportSync();
   bindUI();
   await Promise.all([loadStreams(), loadConnections()]);
   await loadLayout();
