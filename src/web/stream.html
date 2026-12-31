@@ -69,22 +69,28 @@
       #typeBar { margin-left:0; width:100%; }
       #typeInput { flex:1; max-width:none; }
     }
+    body.embed header { padding:4px 6px; gap:4px; background:#0b1220; }
+    body.embed .hide-embed { display:none !important; }
+    body.embed .workspace { padding:0; gap:0; }
+    body.embed .single-stage { border-radius:0; border-width:2px; }
+    body.embed footer { padding:4px 6px; font-size:11px; }
+    body.embed .pill { font-size:10px; padding:1px 6px; }
+    body.embed button, body.embed select { padding:2px 6px; font-size:11px; }
   </style>
 </head>
 <body>
   <header>
-    <span class="brand">KeyHelm Remote</span>
-    <a href="./console" style="text-decoration:none;background:#0c4a6e;border:1px solid #0284c7;color:#e0f2fe;border-radius:6px;padding:4px 9px;font-size:12px;font-weight:600">VNC · SSH · RDP 콘솔</a>
-    <a href="./console?add=1" style="text-decoration:none;background:#1e293b;border:1px solid #334155;color:#e2e8f0;border-radius:6px;padding:4px 9px;font-size:12px">+ 연결 추가</a>
-    <span id="hostBadge" class="pill">host: -</span>
+    <span class="brand hide-embed">KeyHelm Remote</span>
+    <a href="./" class="hide-embed" style="text-decoration:none;background:#0c4a6e;border:1px solid #0284c7;color:#e0f2fe;border-radius:6px;padding:4px 9px;font-size:12px;font-weight:600">← 통합 원격 콘솔</a>
+    <span id="hostBadge" class="pill hide-embed">host: -</span>
     <span id="modeBadge" class="pill">idle</span>
     <span id="leaseBadge" class="pill">lease: IDLE</span>
     <span id="takeoverBadge" class="pill">state: AGENT</span>
     <span id="tccBadge" class="pill">TCC: ?</span>
     <div class="controls">
-      <button id="btnMulti" title="모든 호스트 동시 시청">멀티뷰</button>
+      <button id="btnMulti" class="hide-embed" title="모든 호스트 동시 시청">멀티뷰</button>
       <button id="btnInputMode" title="마우스/터치 입력 모드 전환">🖱️ 마우스</button>
-      <select id="hostSelect" aria-label="호스트 선택"></select>
+      <select id="hostSelect" class="hide-embed" aria-label="호스트 선택"></select>
       <select id="modeSelect" aria-label="전송 모드">
         <option value="auto">자동 (LAN WebRTC / 외부 릴레이)</option>
         <option value="webrtc">WebRTC (H.264 직결)</option>

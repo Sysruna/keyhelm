@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>KeyHelm — 통합 원격 콘솔 (VNC · SSH · RDP)</title>
+  <title>KeyHelm — 통합 원격 제어 콘솔 (실시간 · VNC · SSH · RDP)</title>
   <style>
     :root {
       --bg: #020617;
@@ -144,7 +144,22 @@
     @keyframes voflash { 0% { box-shadow: 0 0 0 3px var(--warn); } 100% { box-shadow: 0 6px 22px rgba(0, 0, 0, .45); } }
     .badge.ssh { background: #14532d; color: #bbf7d0; }
     .badge.rdp { background: #4c1d95; color: #ddd6fe; }
+    .badge.stream { background: #0e7490; color: #cffafe; }
+    .side-head.sub { border-top: 1px solid var(--line); }
+    .stream-list { overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto; max-height: 44%; border-bottom: 1px solid var(--line); }
+    .conn-list { flex: 1; }
+    .stream-frame { display: block; width: 100%; height: 100%; border: 0; background: #000; }
+    .wall.dragging .stream-frame { pointer-events: none; }
+    .tile.stream { border-color: #0284c7; }
+    .sidebar.collapsed { display: none; }
+    .led-dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; display: inline-block; flex: 0 0 auto; }
+    .led-dot.on { background: var(--ok); }
+    .empty-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 10px; pointer-events: auto; }
     .ssh-host { position: absolute; inset: 0; background: #020617; }
+    @media (max-width: 860px) {
+      .sidebar { position: absolute; left: 0; top: 0; bottom: 0; z-index: 1200; width: min(320px, 88vw); box-shadow: 12px 0 36px rgba(0, 0, 0, .65); }
+      .app { position: relative; }
+    }
     .ssh-term { position: relative; width: 100%; height: 100%; overflow-y: auto; padding: 7px 8px; background: #020617; color: #e2e8f0; cursor: text; }
     .ssh-screen { margin: 0; font: 12.5px/16.5px ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans KR", monospace; white-space: pre; }
     .ssh-screen .cur { background: #38bdf8; color: #020617; }
@@ -173,8 +188,8 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><strong>KeyHelm</strong><span>통합 원격 콘솔</span></div>
-    <a href="./" class="nav-link" title="M1 · Ubuntu · Windows 실시간 화면">⚡ 실시간 화면</a>
+    <button type="button" id="btn-toggle-sidebar" title="호스트 목록 열기/닫기">☰ 목록</button>
+    <div class="brand"><strong>KeyHelm</strong><span>통합 원격 제어</span></div>
     <div class="group presets" role="group" aria-label="레이아웃 프리셋">
       <button type="button" data-preset="1x1" title="1×1 격자">1×1</button>
       <button type="button" data-preset="2x2" title="2×2 격자">2×2</button>
@@ -187,8 +202,10 @@
   </header>
 
   <div class="app">
-    <aside class="sidebar">
-      <div class="side-head"><span>원격 연결 (VNC · SSH · RDP)</span><span id="conn-count" class="count">0</span></div>
+    <aside class="sidebar" id="sidebar">
+      <div class="side-head"><span>⚡ 실시간 화면 (WebRTC · 미러)</span><span id="stream-count" class="count">0</span></div>
+      <div id="stream-list" class="stream-list"></div>
+      <div class="side-head sub"><span>원격 연결 (VNC · SSH · RDP)</span><span id="conn-count" class="count">0</span></div>
       <div id="conn-list" class="conn-list"></div>
       <div id="empty-connections" class="empty-side" hidden>
         <div class="empty-icon">🖥️</div>
@@ -201,8 +218,12 @@
     <main id="wall" class="wall" aria-label="관제 월">
       <div id="wall-empty" class="wall-empty" hidden>
         <div class="empty-icon">🧩</div>
-        <p><b>관제 월이 비어 있습니다</b></p>
-        <p class="muted">왼쪽 연결 목록에서 <b>열기</b>를 누르거나 <b>+ 연결 추가</b>로 새 VNC 연결을 등록해<br />여러 화면을 한 번에 배치하세요.</p>
+        <p><b>통합 원격 제어 월이 비어 있습니다</b></p>
+        <p class="muted">왼쪽에서 실시간 화면(M1 · Ubuntu · Windows)과 VNC · SSH · RDP 연결을<br />함께 열어 한 화면에서 관리하세요.</p>
+        <div class="empty-actions">
+          <button type="button" id="btn-open-all-streams" class="primary">⚡ 실시간 호스트 모두 열기</button>
+          <button type="button" id="btn-wall-add">+ 연결 추가</button>
+        </div>
       </div>
     </main>
   </div>

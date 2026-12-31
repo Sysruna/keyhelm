@@ -1,5 +1,6 @@
 (() => {
   const qs = new URLSearchParams(location.search);
+  if (qs.get('embed') === '1') document.body.classList.add('embed');
   const inferredBase = location.pathname.startsWith('/remote') ? '/remote' : '';
   const apiBase = (qs.get('apiBase') || inferredBase).replace(/\/+$/, '');
   const actorId = qs.get('actorId') || `browser-${Math.random().toString(36).slice(2, 8)}`;

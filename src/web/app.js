@@ -13,6 +13,9 @@ const $ = (sel, root = document) => root.querySelector(sel);
 
 const wallEl = $('#wall');
 const wallEmptyEl = $('#wall-empty');
+const sidebarEl = $('#sidebar');
+const streamListEl = $('#stream-list');
+const streamCountEl = $('#stream-count');
 const connListEl = $('#conn-list');
 const connCountEl = $('#conn-count');
 const emptyConnEl = $('#empty-connections');
@@ -24,6 +27,7 @@ const dialogErrorEl = $('#dialog-error');
 const field = (name) => formEl.elements.namedItem(name);
 
 let connections = [];
+let streamHosts = [];
 let wallState = DEFAULT_WALL();
 const tiles = new Map(); // tileId -> runtime
 let editingId = null;
@@ -77,6 +81,104 @@ function errorLabel(code, message) {
 }
 
 // ---------------------------------------------------------------- connections
+
+async function loadStreams() {
+  try {
+    const data = await apiFetch(`${BASE}/api/streams`);
+    streamHosts = Array.isArray(data.hosts || data.streams) ? (data.hosts || data.streams) : [];
+  } catch {
+    streamHosts = [];
+  }
+  renderStreams();
+}
+
+function renderStreams() {
+  if (!streamListEl || !streamCountEl) return;
+  streamCountEl.textContent = String(streamHosts.length);
+  streamListEl.innerHTML = '';
+  if (!streamHosts.length) {
+    const empty = document.createElement('div');
+    empty.className = 'muted';
+    empty.style.cssText = 'font-size:12px;padding:6px 4px;';
+    empty.textContent = '등록된 실시간 호스트 없음';
+    streamListEl.appendChild(empty);
+    return;
+  }
+  for (const h of streamHosts) {
+    const online = h.status ? h.status === 'online' : (h.online !== false);
+    const item = document.createElement('div');
+    item.className = 'conn-item';
+    item.dataset.streamId = h.nodeId;
+
+    const nameRow = document.createElement('div');
+    nameRow.className = 'conn-name';
+    const dot = document.createElement('span');
+    dot.className = `led-dot${online ? ' on' : ''}`;
+    nameRow.appendChild(dot);
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = h.label || h.nodeId;
+    nameRow.appendChild(nameSpan);
+    const badge = document.createElement('span');
+    badge.className = 'badge stream';
+    badge.textContent = h.mode === 'webrtc-avfoundation' ? `${h.fps || 30}FPS` : 'LIVE';
+    nameRow.appendChild(badge);
+
+    const meta = document.createElement('div');
+    meta.className = 'conn-meta';
+    meta.textContent = `${h.os || 'host'} · ${h.resolution || '-'} · SC:${h.screenCaptureReady ? 'OK' : 'X'} AX:${h.accessibilityReady ? 'OK' : 'X'}`;
+
+    const actions = document.createElement('div');
+    actions.className = 'conn-actions';
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'primary';
+    openBtn.textContent = '열기';
+    openBtn.addEventListener('click', () => openStreamHost(h));
+    const pop = document.createElement('a');
+    pop.href = `${BASE}/stream?nodeId=${encodeURIComponent(h.nodeId)}&autoconnect=1`;
+    pop.target = '_blank';
+    pop.rel = 'noopener';
+    pop.className = 'nav-link';
+    pop.style.cssText = 'padding:3px 8px;font-size:11px;';
+    pop.textContent = '새 창';
+    actions.append(openBtn, pop);
+
+    item.append(nameRow, meta, actions);
+    streamListEl.appendChild(item);
+  }
+}
+
+function openStreamHost(h) {
+  if (!h) return;
+  const key = `stream:${h.nodeId}`;
+  const existing = [...tiles.values()].find((rt) => rt.state.connectionId === key);
+  if (existing) {
+    existing.state.z = ++wallState.z;
+    existing.el.style.zIndex = String(existing.state.z);
+    topStatus(`이미 열려 있음: ${h.label || h.nodeId}`);
+    return;
+  }
+  const n = wallState.tiles.length;
+  const state = {
+    id: `t_${Math.random().toString(36).slice(2, 9)}`,
+    connectionId: key,
+    x: Math.min(0.5, 0.05 + (n % 5) * 0.04),
+    y: Math.min(0.5, 0.05 + (n % 5) * 0.04),
+    w: 0.48,
+    h: 0.48,
+    viewOnly: true,
+    z: ++wallState.z,
+  };
+  wallState.tiles.push(state);
+  if (wallState.preset !== 'free') applyGridPositions();
+  createTileEl(state, { id: key, name: h.label || h.nodeId, protocol: 'stream', host: h.nodeId, port: 0, nodeId: h.nodeId, os: h.os, fps: h.fps });
+  applyAllTileGeometry();
+  saveLayoutLocal();
+}
+
+function openAllStreams() {
+  for (const h of streamHosts) openStreamHost(h);
+}
 
 async function loadConnections() {
   try {
@@ -436,6 +538,7 @@ function createTileEl(state, conn, opts = {}) {
     <div class="tile-body">
       <canvas tabindex="0"></canvas>
       <div class="ssh-host" hidden></div>
+      <iframe class="stream-frame" hidden allow="clipboard-read; clipboard-write; fullscreen"></iframe>
       <div class="tile-msg" hidden></div>
     </div>
     <div class="tile-resize" title="가로·세로 크기 조절"></div>`;
@@ -560,6 +663,25 @@ function connectTile(rt) {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const kind = (rt.conn.protocol || 'vnc').toLowerCase();
   const sshHost = rt.el.querySelector('.ssh-host');
+  const streamFrame = rt.el.querySelector('.stream-frame');
+  if (kind === 'stream') {
+    rt.el.classList.add('stream');
+    rt.el.classList.remove('view-only', 'control', 'vo-blocked');
+    rt.canvas.hidden = true;
+    sshHost.hidden = true;
+    streamFrame.hidden = false;
+    const voBtn = rt.el.querySelector('.tile-vo');
+    if (voBtn) voBtn.hidden = true;
+    const sizeEl = rt.el.querySelector('.tile-size');
+    if (sizeEl) sizeEl.textContent = rt.conn.fps ? `${rt.conn.os || ''} ${rt.conn.fps}fps` : (rt.conn.os || 'LIVE');
+    const led = rt.el.querySelector('.tile-led');
+    if (led) led.dataset.state = 'connected';
+    const src = `${BASE}/stream?nodeId=${encodeURIComponent(rt.conn.nodeId)}&embed=1&autoconnect=1`;
+    if (streamFrame.getAttribute('src') !== src) streamFrame.setAttribute('src', src);
+    rt.client = { disconnect: () => { try { streamFrame.src = 'about:blank'; } catch {} }, onStatus: () => {}, onEvent: () => {} };
+    return;
+  }
+  streamFrame.hidden = true;
   if (kind === 'ssh') {
     rt.canvas.hidden = true;
     sshHost.hidden = false;
@@ -721,6 +843,7 @@ function setupDrag(rt) {
     const rect = wallEl.getBoundingClientRect();
     const start = { px: e.clientX, py: e.clientY, x: rt.state.x, y: rt.state.y };
     try { bar.setPointerCapture(e.pointerId); } catch {}
+    wallEl.classList.add('dragging');
     const onMove = (ev) => {
       const dx = (ev.clientX - start.px) / rect.width;
       const dy = (ev.clientY - start.py) / rect.height;
@@ -729,6 +852,7 @@ function setupDrag(rt) {
       applyAllTileGeometry();
     };
     const onUp = () => {
+      wallEl.classList.remove('dragging');
       bar.removeEventListener('pointermove', onMove);
       bar.removeEventListener('pointerup', onUp);
       bar.removeEventListener('pointercancel', onUp);
@@ -761,6 +885,7 @@ function setupResize(rt) {
     const minW = Math.min(220 / rect.width, 0.45);
     const minH = Math.min(140 / rect.height, 0.45);
     try { handle.setPointerCapture(e.pointerId); } catch {}
+    wallEl.classList.add('dragging');
     const onMove = (ev) => {
       const dw = (ev.clientX - start.px) / rect.width;
       const dh = (ev.clientY - start.py) / rect.height;
@@ -769,6 +894,7 @@ function setupResize(rt) {
       applyAllTileGeometry();
     };
     const onUp = () => {
+      wallEl.classList.remove('dragging');
       handle.removeEventListener('pointermove', onMove);
       handle.removeEventListener('pointerup', onUp);
       handle.removeEventListener('pointercancel', onUp);
@@ -896,6 +1022,9 @@ function bindUI() {
   });
   $('#btn-add-connection').addEventListener('click', () => openDialog(null));
   $('#btn-empty-add').addEventListener('click', () => openDialog(null));
+  $('#btn-wall-add')?.addEventListener('click', () => openDialog(null));
+  $('#btn-open-all-streams')?.addEventListener('click', () => openAllStreams());
+  $('#btn-toggle-sidebar')?.addEventListener('click', () => sidebarEl?.classList.toggle('collapsed'));
   $('#btn-dialog-cancel').addEventListener('click', () => dialogEl.close());
   field('protocol').addEventListener('change', () => {
     if (!editingId) field('port').value = DEFAULT_PORTS[field('protocol').value] || 5900;
@@ -916,14 +1045,21 @@ function bindUI() {
 
 async function init() {
   bindUI();
-  await loadConnections();
+  await Promise.all([loadStreams(), loadConnections()]);
   await loadLayout();
+  setInterval(() => { loadStreams().catch(() => {}); }, 10000);
 
   const known = new Set(connections.map((c) => c.id));
-  wallState.tiles = wallState.tiles.filter((t) => known.has(t.connectionId));
+  const knownStreams = new Map(streamHosts.map((h) => [`stream:${h.nodeId}`, h]));
+  wallState.tiles = wallState.tiles.filter((t) => known.has(t.connectionId) || knownStreams.has(t.connectionId));
   if (wallState.maxTileId && !wallState.tiles.some((t) => t.id === wallState.maxTileId)) wallState.maxTileId = null;
 
   for (const t of wallState.tiles) {
+    const sh = knownStreams.get(t.connectionId);
+    if (sh) {
+      createTileEl(t, { id: t.connectionId, name: sh.label || sh.nodeId, protocol: 'stream', host: sh.nodeId, port: 0, nodeId: sh.nodeId, os: sh.os, fps: sh.fps }, { skipSave: true });
+      continue;
+    }
     const conn = connections.find((c) => c.id === t.connectionId);
     if (conn) createTileEl(t, conn, { skipSave: true });
   }
