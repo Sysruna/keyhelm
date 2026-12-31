@@ -30,7 +30,12 @@
     video, img.screen { max-width:100%; max-height:100%; width:100%; height:100%; object-fit:contain; user-select:none; background:#000; pointer-events:none; }
     img.screen { display:none; }
     /* Invisible IME sink positioned over stage so typing Korean/CJK directly on screen works naturally */
-    #imeSink { position:absolute; inset:0; width:100%; height:100%; opacity:0.001; background:transparent; color:transparent; caret-color:transparent; border:0; outline:0; resize:none; cursor:crosshair; font-size:16px; z-index:2; }
+    #imeSink { position:absolute; inset:0; width:100%; height:100%; opacity:0.001; background:transparent; color:transparent; caret-color:transparent; border:0; outline:0; resize:none; cursor:crosshair; font-size:16px; z-index:2; touch-action:none; }
+    #vCursor { position:absolute; width:18px; height:18px; margin:-9px 0 0 -9px; border-radius:50%; border:2px solid #38bdf8; background:rgba(56,189,248,.22); box-shadow:0 0 0 1px rgba(0,0,0,.6); pointer-events:none; display:none; z-index:4; }
+    #vCursor.drag { border-color:#22c55e; background:rgba(34,197,94,.3); }
+    .touch-bar { display:none; gap:5px; padding:5px 8px; background:#0b1220; border-top:1px solid var(--line); justify-content:center; flex-wrap:wrap; }
+    .touch-bar.show { display:flex; }
+    .touch-bar button { padding:6px 12px; font-size:12px; }
     .banner { position:absolute; top:10px; left:50%; transform:translateX(-50%); padding:6px 12px; border-radius:8px; font-size:12px; font-weight:600; background:rgba(15,23,42,.92); border:1px solid var(--line); color:var(--text); pointer-events:none; display:none; z-index:6; max-width:94%; text-align:center; }
     .banner.show { display:block; }
     .banner.amber { background:rgba(120,53,15,.95); border-color:var(--warn); color:#fef3c7; }
@@ -76,6 +81,7 @@
     <span id="tccBadge" class="pill">TCC: ?</span>
     <div class="controls">
       <button id="btnMulti" title="모든 호스트 동시 시청">멀티뷰</button>
+      <button id="btnInputMode" title="마우스/터치 입력 모드 전환">🖱️ 마우스</button>
       <select id="hostSelect" aria-label="호스트 선택"></select>
       <select id="modeSelect" aria-label="전송 모드">
         <option value="auto">자동 (LAN WebRTC / 외부 릴레이)</option>
@@ -98,11 +104,21 @@
       <video id="video" autoplay playsinline muted></video>
       <img id="snap" class="screen" alt="Remote Screen">
       <textarea id="imeSink" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="원격 화면 직접 입력 영역"></textarea>
+      <div id="vCursor"></div>
       <div id="banner" class="banner"></div>
       <div id="clickHint" class="click-hint">화면 직접 한글 입력 활성 · 제어 임대 후 클릭</div>
     </div>
     <div id="multiGrid" class="multi-grid"></div>
   </main>
+
+  <div id="touchBar" class="touch-bar">
+    <button id="tbLeft">좌클릭</button>
+    <button id="tbDbl">더블클릭</button>
+    <button id="tbRight">우클릭</button>
+    <button id="tbDrag">드래그 잠금</button>
+    <button id="tbUp">스크롤 ↑</button>
+    <button id="tbDown">스크롤 ↓</button>
+  </div>
 
   <section id="agentDrawer" class="drawer">
     <strong>AI 에이전트 통합 API (M1 · Ubuntu · Windows 공통, 티켓+펜싱 강제)</strong>

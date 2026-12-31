@@ -8,6 +8,9 @@
   const hostSelect = el('hostSelect');
   const modeSelect = el('modeSelect');
   const btnMulti = el('btnMulti');
+  const btnInputMode = el('btnInputMode');
+  const vCursor = el('vCursor');
+  const touchBar = el('touchBar');
   const btnConnect = el('btnConnect');
   const btnLease = el('btnLease');
   const btnTakeover = el('btnTakeover');
@@ -51,6 +54,18 @@
   let isComposing = false;
   let lastMove = 0;
   let activeTransport = 'idle';
+  // Mouse vs Touch/Trackpad mode (persisted, auto-selects touch on coarse-pointer mobile)
+  let inputMode = (() => {
+    try {
+      const saved = localStorage.getItem('kh_input_mode');
+      if (saved === 'mouse' || saved === 'touch') return saved;
+    } catch {}
+    return window.matchMedia?.('(pointer: coarse)')?.matches ? 'touch' : 'mouse';
+  })();
+  let vCur = { x: 0.5, y: 0.5 };
+  let dragLock = false;
+  let touchState = null;
+  let lastTapAt = 0;
 
   const MAC_KEY_CODES = {
     KeyA:0, KeyS:1, KeyD:2, KeyF:3, KeyH:4, KeyG:5, KeyZ:6, KeyX:7, KeyC:8, KeyV:9, KeyB:11,
@@ -403,30 +418,160 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
     };
   }
 
+  function placeVirtualCursor() {
+    if (inputMode !== 'touch' || !controlling) { vCursor.style.display = 'none'; return; }
+    const target = activeTransport === 'webrtc' ? video : snap;
+    const rect = target.getBoundingClientRect();
+    const sRect = stage.getBoundingClientRect();
+    const mediaW = target === video ? (video.videoWidth || rect.width) : (snap.naturalWidth || rect.width);
+    const mediaH = target === video ? (video.videoHeight || rect.height) : (snap.naturalHeight || rect.height);
+    const mr = mediaW / Math.max(1, mediaH), br = rect.width / Math.max(1, rect.height);
+    let rw = rect.width, rh = rect.height, ox = rect.left - sRect.left, oy = rect.top - sRect.top;
+    if (mr > br) { rh = rect.width / mr; oy += (rect.height - rh) / 2; }
+    else { rw = rect.height * mr; ox += (rect.width - rw) / 2; }
+    vCursor.style.display = 'block';
+    vCursor.classList.toggle('drag', dragLock);
+    vCursor.style.left = `${ox + vCur.x * rw}px`;
+    vCursor.style.top = `${oy + vCur.y * rh}px`;
+  }
+
+  function applyInputMode() {
+    btnInputMode.textContent = inputMode === 'touch' ? '👆 터치' : '🖱️ 마우스';
+    btnInputMode.classList.toggle('active', inputMode === 'touch');
+    touchBar.classList.toggle('show', inputMode === 'touch');
+    if (inputMode !== 'touch' && dragLock) {
+      dragLock = false;
+      sendInput({ cmd: 'up', x: vCur.x, y: vCur.y, button: 'left' });
+    }
+    placeVirtualCursor();
+    if (controlling) {
+      clickHint.textContent = inputMode === 'touch'
+        ? '터치 모드: 1손가락 이동 · 탭=클릭 · 더블탭 · 길게=우클릭 · 2손가락=스크롤'
+        : '마우스 모드: 직접 클릭·드래그·스크롤 · 한글 바로 입력';
+    }
+  }
+  btnInputMode.onclick = () => {
+    inputMode = inputMode === 'touch' ? 'mouse' : 'touch';
+    try { localStorage.setItem('kh_input_mode', inputMode); } catch {}
+    applyInputMode();
+  };
+  el('tbLeft').onclick = () => sendInput({ cmd: 'click', x: vCur.x, y: vCur.y, button: 'left', clicks: 1 });
+  el('tbDbl').onclick = () => sendInput({ cmd: 'click', x: vCur.x, y: vCur.y, button: 'left', clicks: 2 });
+  el('tbRight').onclick = () => sendInput({ cmd: 'click', x: vCur.x, y: vCur.y, button: 'right', clicks: 1 });
+  el('tbDrag').onclick = () => {
+    dragLock = !dragLock;
+    el('tbDrag').classList.toggle('active', dragLock);
+    sendInput({ cmd: dragLock ? 'down' : 'up', x: vCur.x, y: vCur.y, button: 'left' });
+    placeVirtualCursor();
+  };
+  el('tbUp').onclick = () => sendInput({ cmd: 'wheel', dx: 0, dy: 180 });
+  el('tbDown').onclick = () => sendInput({ cmd: 'wheel', dx: 0, dy: -180 });
+
   const mouseBtnName = (b) => (b === 2 ? 'right' : b === 1 ? 'middle' : 'left');
   imeSink.addEventListener('pointermove', (ev) => {
+    if (inputMode === 'touch' && ev.pointerType === 'touch') return;
     const now = performance.now();
     if (now - lastMove < 25) return;
     lastMove = now;
     const p = normalizedCoords(ev);
+    vCur = p;
     sendInput({ cmd: 'move', x: p.x, y: p.y });
   });
   imeSink.addEventListener('pointerdown', (ev) => {
     imeSink.focus({ preventScroll: true });
-    if (!controlling) return;
+    if (!controlling || (inputMode === 'touch' && ev.pointerType === 'touch')) return;
     const p = normalizedCoords(ev);
+    vCur = p;
     sendInput({ cmd: 'down', x: p.x, y: p.y, button: mouseBtnName(ev.button) });
   });
   imeSink.addEventListener('pointerup', (ev) => {
-    if (!controlling) return;
+    if (!controlling || (inputMode === 'touch' && ev.pointerType === 'touch')) return;
     const p = normalizedCoords(ev);
+    vCur = p;
     sendInput({ cmd: 'up', x: p.x, y: p.y, button: mouseBtnName(ev.button) });
   });
   imeSink.addEventListener('dblclick', (ev) => {
-    if (!controlling) return;
+    if (!controlling || (inputMode === 'touch' && ev.pointerType === 'touch')) return;
     const p = normalizedCoords(ev);
     sendInput({ cmd: 'click', x: p.x, y: p.y, button: 'left', clicks: 2 });
   });
+
+  // Trackpad-style touch gestures (1-finger move/tap/double-tap/long-press right-click, 2-finger scroll/tap)
+  imeSink.addEventListener('touchstart', (ev) => {
+    if (inputMode !== 'touch' || !controlling) return;
+    ev.preventDefault();
+    imeSink.focus({ preventScroll: true });
+    const t0 = ev.touches[0];
+    if (ev.touches.length === 1) {
+      const lpTimer = setTimeout(() => {
+        if (touchState && !touchState.moved && touchState.count === 1) {
+          touchState.longPressed = true;
+          sendInput({ cmd: 'click', x: vCur.x, y: vCur.y, button: 'right', clicks: 1 });
+          navigator.vibrate?.(25);
+        }
+      }, 500);
+      touchState = { count: 1, sx: t0.clientX, sy: t0.clientY, lx: t0.clientX, ly: t0.clientY, moved: false, longPressed: false, lpTimer, startAt: Date.now() };
+    } else if (ev.touches.length === 2) {
+      if (touchState?.lpTimer) clearTimeout(touchState.lpTimer);
+      const t1 = ev.touches[1];
+      const mx = (t0.clientX + t1.clientX) / 2, my = (t0.clientY + t1.clientY) / 2;
+      touchState = { count: 2, sx: mx, sy: my, lx: mx, ly: my, moved: false, longPressed: false, lpTimer: null, startAt: Date.now() };
+    }
+  }, { passive: false });
+
+  imeSink.addEventListener('touchmove', (ev) => {
+    if (inputMode !== 'touch' || !controlling || !touchState) return;
+    ev.preventDefault();
+    const now = performance.now();
+    if (touchState.count === 1 && ev.touches.length === 1) {
+      const t0 = ev.touches[0];
+      const dx = t0.clientX - touchState.lx, dy = t0.clientY - touchState.ly;
+      if (Math.hypot(t0.clientX - touchState.sx, t0.clientY - touchState.sy) > 6) {
+        touchState.moved = true;
+        if (touchState.lpTimer) { clearTimeout(touchState.lpTimer); touchState.lpTimer = null; }
+      }
+      touchState.lx = t0.clientX; touchState.ly = t0.clientY;
+      const sens = 1.35;
+      const rect = stage.getBoundingClientRect();
+      vCur.x = Math.max(0, Math.min(1, vCur.x + (dx * sens) / Math.max(1, rect.width)));
+      vCur.y = Math.max(0, Math.min(1, vCur.y + (dy * sens) / Math.max(1, rect.height)));
+      placeVirtualCursor();
+      if (now - lastMove >= 22) {
+        lastMove = now;
+        sendInput({ cmd: 'move', x: vCur.x, y: vCur.y });
+      }
+    } else if (ev.touches.length === 2) {
+      const t0 = ev.touches[0], t1 = ev.touches[1];
+      const mx = (t0.clientX + t1.clientX) / 2, my = (t0.clientY + t1.clientY) / 2;
+      const dx = mx - touchState.lx, dy = my - touchState.ly;
+      if (Math.hypot(mx - touchState.sx, my - touchState.sy) > 8) touchState.moved = true;
+      touchState.lx = mx; touchState.ly = my;
+      if (now - lastMove >= 35) {
+        lastMove = now;
+        sendInput({ cmd: 'wheel', dx: Math.round(dx * 2), dy: Math.round(dy * 2) });
+      }
+    }
+  }, { passive: false });
+
+  imeSink.addEventListener('touchend', (ev) => {
+    if (inputMode !== 'touch' || !controlling || !touchState) return;
+    ev.preventDefault();
+    if (touchState.lpTimer) clearTimeout(touchState.lpTimer);
+    if (!touchState.moved && !touchState.longPressed) {
+      if (touchState.count === 2) {
+        sendInput({ cmd: 'click', x: vCur.x, y: vCur.y, button: 'right', clicks: 1 });
+      } else if (Date.now() - touchState.startAt < 380) {
+        const now = Date.now();
+        const isDbl = now - lastTapAt < 320;
+        lastTapAt = now;
+        sendInput({ cmd: 'click', x: vCur.x, y: vCur.y, button: 'left', clicks: isDbl ? 2 : 1 });
+      }
+    }
+    if (ev.touches.length === 0) touchState = null;
+  }, { passive: false });
+
+  applyInputMode();
+  window.addEventListener('resize', placeVirtualCursor);
   imeSink.addEventListener('contextmenu', (ev) => { if (controlling) ev.preventDefault(); });
   imeSink.addEventListener('wheel', (ev) => {
     if (!controlling) return;
