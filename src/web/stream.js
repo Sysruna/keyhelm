@@ -241,7 +241,8 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
   }
 
   function stopMedia() {
-    if (snapTimer) { clearInterval(snapTimer); snapTimer = null; }
+    startFramePolling._gen = (startFramePolling._gen || 0) + 1;
+    if (snapTimer) { clearTimeout(snapTimer); clearInterval(snapTimer); snapTimer = null; }
     if (pc) { try { pc.close(); } catch {} pc = null; }
     if (whepResourceUrl) { fetch(whepResourceUrl, { method: 'DELETE' }).catch(() => {}); whepResourceUrl = null; }
     video.srcObject = null;
@@ -261,13 +262,33 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
     const urlBase = isRelay
       ? `${apiBase}/api/streams/${host.nodeId}/frame.jpg`
       : (host.snapshotUrl || `${apiBase}/api/streams/${host.nodeId}/frame.jpg`);
-    const loadOne = () => {
+    const myGen = (startFramePolling._gen = (startFramePolling._gen || 0) + 1);
+    let inFlight = false;
+    // Double-buffered sequential frame loader: eliminates tearing/blinking/flicker ("지지직")!
+    const pump = () => {
+      if (myGen !== startFramePolling._gen || activeTransport !== (isRelay ? 'relay' : 'snapshot') || inFlight) return;
+      inFlight = true;
+      const t0 = performance.now();
+      const pre = new Image();
       const sep = urlBase.includes('?') ? '&' : '?';
-      snap.src = `${urlBase}${sep}ticket=${encodeURIComponent(tk)}&_=${Date.now()}`;
+      const curTk = ticket || tk;
+      pre.onload = () => {
+        inFlight = false;
+        if (myGen !== startFramePolling._gen) return;
+        snap.src = pre.src;
+        const elapsed = performance.now() - t0;
+        const delay = Math.max(isRelay ? 140 : 100, Math.min(400, (isRelay ? 220 : 180) - elapsed));
+        snapTimer = setTimeout(pump, delay);
+      };
+      pre.onerror = () => {
+        inFlight = false;
+        if (myGen !== startFramePolling._gen) return;
+        snapTimer = setTimeout(pump, 700);
+      };
+      pre.src = `${urlBase}${sep}ticket=${encodeURIComponent(curTk)}&_=${Date.now()}`;
     };
-    loadOne();
-    snapTimer = setInterval(loadOne, isRelay ? 350 : 500);
-    setStatus(isRelay ? 'HTTPS 릴레이 연결됨 (외부 어디서나 로그인 후 접근 가능)' : '저fps 스냅샷 폴백 동작 중');
+    pump();
+    setStatus(isRelay ? 'HTTPS 릴레이 연결됨 (무깜빡임 더블버퍼 · 외부 어디서나)' : '저fps 스냅샷 폴백 동작 중 (무깜빡임 더블버퍼)');
   }
 
   async function startWebRtc(host, tk) {
