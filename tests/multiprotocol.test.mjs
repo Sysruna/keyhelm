@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { ConnectionStore } from '../src/server/vnc_store.mjs';
 import { validateSshTarget } from '../src/server/ssh_proxy.mjs';
 import { validateRdpTarget } from '../src/server/rdp_proxy.mjs';
 import { createBrokerServer } from '../src/server/broker.mjs';
+import { extractAssistantActions } from '../src/server/assistant_api.mjs';
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'kh-multi-'));
@@ -76,12 +78,18 @@ test('broker serves /console, /ssh_term.js, and /api/connections/:id/rdp-file wi
     const tileJsRes = await fetch(`${base}/stream_tile.js`);
     assert.equal(tileJsRes.status, 200);
 
+    const vkbdJsRes = await fetch(`${base}/vkbd_chat.js`);
+    assert.equal(vkbdJsRes.status, 200);
+
     const rootRes = await fetch(`${base}/`);
     assert.equal(rootRes.status, 200);
     const rootHtml = await rootRes.text();
     assert.match(rootHtml, /data-preset="auto"/);
     assert.match(rootHtml, /id="proto-filters"/);
     assert.match(rootHtml, /data-preset="cols"/);
+    assert.match(rootHtml, /id="vkbd"/);
+    assert.match(rootHtml, /id="chat-drawer"/);
+    assert.match(rootHtml, /id="mobile-tabs"/);
 
     const created = await fetch(`${base}/api/connections`, {
       method: 'POST',
@@ -101,6 +109,61 @@ test('broker serves /console, /ssh_term.js, and /api/connections/:id/rdp-file wi
     assert.equal(rdpTxt.includes('do-not-leak-password'), false);
   } finally {
     await broker.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('assistant API hides raw provider/model and extracts HITL kh-action blocks', async () => {
+  const mockLlm = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const body = JSON.parse(raw || '{}');
+      assert.equal(req.headers.authorization, 'Bearer test-key');
+      assert.equal(body.model, 'runa-fast');
+      const reply = '디스크를 확인해 보세요.\n```kh-action\n{"action":"type_text","label":"디스크 확인","text":"df -h","enter":true}\n```';
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ model: 'secret-provider/hidden-model-id', choices: [{ message: { content: reply } }] }));
+    });
+  });
+  await new Promise((r) => mockLlm.listen(0, '127.0.0.1', r));
+  const llmPort = mockLlm.address().port;
+
+  const dir = tmpDir();
+  const broker = createBrokerServer({
+    port: 0,
+    host: '127.0.0.1',
+    dataDir: dir,
+    llmConfig: { baseUrl: `http://127.0.0.1:${llmPort}`, apiKey: 'test-key', brand: 'Runa AI' },
+  });
+  try {
+    const addr = await broker.listen();
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const st = await fetch(`${base}/api/assistant/status`).then((r) => r.json());
+    assert.equal(st.ok, true);
+    assert.equal(st.enabled, true);
+    assert.equal(st.brand, 'Runa AI');
+    assert.equal(st.modes.length, 4);
+
+    const chat = await fetch(`${base}/api/assistant/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'runa-fast', messages: [{ role: 'user', content: '디스크 확인' }] }),
+    }).then((r) => r.json());
+    assert.equal(chat.ok, true);
+    assert.equal(chat.mode, 'runa-fast');
+    assert.equal(JSON.stringify(chat).includes('secret-provider'), false);
+    assert.equal(JSON.stringify(chat).includes('hidden-model-id'), false);
+    assert.equal(chat.actions.length, 1);
+    assert.equal(chat.actions[0].text, 'df -h');
+    assert.equal(chat.actions[0].enter, true);
+
+    const parsed = extractAssistantActions('ok\n```kh-action\n{"action":"bad"}\n```');
+    assert.equal(parsed.actions.length, 0);
+  } finally {
+    await broker.close();
+    await new Promise((r) => mockLlm.close(r));
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

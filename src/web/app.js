@@ -3,6 +3,7 @@
 import { RfbClient, keysymForEvent, RFB_BUTTON } from './rfb_client.js';
 import { SshTermClient } from './ssh_term.js';
 import { AgentStreamClient } from './stream_tile.js';
+import { initVkbdAndChat } from './vkbd_chat.js';
 
 const BASE = location.pathname.startsWith('/remote') ? '/remote' : '';
 const STORAGE_KEY = 'keyhelm.wall.v2';
@@ -16,6 +17,8 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const wallEl = $('#wall');
 const wallEmptyEl = $('#wall-empty');
 const sidebarEl = $('#sidebar');
+const sidebarBackdropEl = $('#sidebar-backdrop');
+const mobileTabsEl = $('#mobile-tabs');
 const connListEl = $('#conn-list');
 const connCountEl = $('#conn-count');
 const emptyConnEl = $('#empty-connections');
@@ -27,12 +30,18 @@ const formEl = $('#conn-form');
 const dialogErrorEl = $('#dialog-error');
 const field = (name) => formEl.elements.namedItem(name);
 
+const isMobileViewport = () => window.innerWidth <= 820;
+const isCoarsePointer = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+
 let connections = [];
 let streamHosts = [];
 let activeFilter = 'all';
 let searchQuery = '';
 let wallState = DEFAULT_WALL();
 const tiles = new Map(); // tileId -> runtime
+let activeTileId = null;
+let mobileStack = false;
+let vkbdChat = null;
 let editingId = null;
 let serverSaveTimer = null;
 let statusTimer = null;
@@ -634,13 +643,73 @@ function applyCanvasRotation(rt) {
   }
 }
 
+function setActiveTile(tileId) {
+  if (tileId && !tiles.has(tileId)) tileId = null;
+  activeTileId = tileId;
+  for (const [id, rt] of tiles.entries()) {
+    rt.el.classList.toggle('focused', id === activeTileId);
+    rt.el.classList.toggle('mobile-active', id === activeTileId);
+  }
+  renderMobileTabs();
+  vkbdChat?.refreshTargetLabel?.();
+}
+
+function setSidebarOpen(open) {
+  sidebarEl?.classList.toggle('collapsed', !open);
+  if (sidebarBackdropEl) sidebarBackdropEl.hidden = !(open && isMobileViewport());
+  if (!isMobileViewport() && wallState.preset === 'auto') {
+    requestAnimationFrame(() => { applyGridPositions(); applyAllTileGeometry(); });
+  }
+}
+
+function renderMobileTabs() {
+  if (!mobileTabsEl) return;
+  const mobile = isMobileViewport();
+  const hasTiles = wallState.tiles.length > 0;
+  mobileTabsEl.classList.toggle('show', mobile && hasTiles);
+  wallEl.classList.toggle('mobile-focus', mobile && hasTiles && !mobileStack);
+  wallEl.classList.toggle('mobile-stack', mobile && hasTiles && mobileStack);
+  if (!mobile || !hasTiles) return;
+  if (!activeTileId || !tiles.has(activeTileId)) activeTileId = wallState.tiles[0].id;
+  mobileTabsEl.innerHTML = '';
+  for (const t of wallState.tiles) {
+    const rt = tiles.get(t.id);
+    if (!rt) continue;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `mtab${!mobileStack && t.id === activeTileId ? ' active' : ''}`;
+    const dot = document.createElement('span');
+    dot.className = `led-dot${rt.status === 'connected' ? ' on' : ''}`;
+    const lbl = document.createElement('span');
+    lbl.textContent = rt.conn?.label || rt.conn?.name || rt.conn?.host || rt.conn?.nodeId || 'host';
+    b.append(dot, lbl);
+    b.addEventListener('click', () => {
+      mobileStack = false;
+      setActiveTile(t.id);
+    });
+    mobileTabsEl.appendChild(b);
+  }
+  const stBtn = document.createElement('button');
+  stBtn.type = 'button';
+  stBtn.className = `mtab${mobileStack ? ' active' : ''}`;
+  stBtn.textContent = '📚 스택';
+  stBtn.addEventListener('click', () => {
+    mobileStack = !mobileStack;
+    renderMobileTabs();
+  });
+  mobileTabsEl.appendChild(stBtn);
+}
+
 function applyAllTileGeometry() {
   for (const t of wallState.tiles) {
     const rt = tiles.get(t.id);
     if (!rt) continue;
     const maximized = wallState.maxTileId === t.id;
     rt.el.classList.toggle('maximized', maximized);
-    if (!maximized) {
+    rt.el.classList.toggle('is-portrait', getEffectiveAspect(t) < 0.85);
+    rt.el.classList.toggle('focused', t.id === activeTileId);
+    rt.el.classList.toggle('mobile-active', t.id === activeTileId);
+    if (!maximized && !isMobileViewport()) {
       rt.el.style.left = `${t.x * 100}%`;
       rt.el.style.top = `${t.y * 100}%`;
       rt.el.style.width = `${t.w * 100}%`;
@@ -652,6 +721,7 @@ function applyAllTileGeometry() {
   }
   wallEmptyEl.hidden = wallState.tiles.length > 0;
   updateGlobalViewOnlyButton();
+  renderMobileTabs();
 }
 
 function setPreset(preset) {
@@ -800,6 +870,7 @@ function createTileEl(state, conn, kind, opts = {}) {
     <div class="tile-tools" hidden></div>
     <div class="tile-body">
       <canvas tabindex="0"></canvas>
+      <div class="rfb-vcursor"></div>
       <div class="ssh-host" hidden></div>
       <div class="agent-host" hidden></div>
       <div class="tile-msg" hidden></div>
@@ -840,6 +911,8 @@ function createTileEl(state, conn, kind, opts = {}) {
     heldKeys: new Map(),
     mask: 0,
     lastPointer: { x: 0, y: 0 },
+    touchMode: isCoarsePointer,
+    rfbCur: { x: 0.5, y: 0.5 },
     status: 'connecting',
     reconnectTimer: null,
     reconnectAttempt: 0,
@@ -873,6 +946,7 @@ function createTileEl(state, conn, kind, opts = {}) {
   el.querySelector('.tile-max').addEventListener('click', (e) => { e.stopPropagation(); toggleMaximize(rt.id); });
   el.querySelector('.tile-close').addEventListener('click', (e) => { e.stopPropagation(); closeTile(rt.id); });
   el.addEventListener('pointerdown', () => {
+    setActiveTile(state.id);
     if (wallState.maxTileId === state.id) return;
     state.z = ++wallState.z;
     el.style.zIndex = String(state.z);
@@ -932,6 +1006,8 @@ function openHost(h) {
   wallState.tiles.push(state);
   if (wallState.preset !== 'free') applyGridPositions();
   createTileEl(state, h.raw, h.kind);
+  setActiveTile(state.id);
+  if (isMobileViewport()) setSidebarOpen(false);
   applyAllTileGeometry();
   saveLayoutLocal();
 }
@@ -957,6 +1033,7 @@ function closeTile(tileId, opts = {}) {
   tiles.delete(tileId);
   wallState.tiles = wallState.tiles.filter((t) => t.id !== tileId);
   if (wallState.maxTileId === tileId) wallState.maxTileId = null;
+  if (activeTileId === tileId) setActiveTile(wallState.tiles[0]?.id || null);
   if (wallState.preset !== 'free') applyGridPositions();
   applyAllTileGeometry();
   if (!opts.skipSave) saveLayoutLocal();
@@ -1352,6 +1429,203 @@ function setupInput(rt) {
     if (keysym) rt.client?.sendKey(false, keysym);
   });
   canvas.addEventListener('blur', () => releaseInputs(rt));
+
+  // Touch trackpad mode for VNC/RDP on mobile/tablets
+  const vcur = rt.el.querySelector('.rfb-vcursor');
+  const placeRfbCursor = () => {
+    if (!vcur) return;
+    if (!rt.touchMode || rt.state.viewOnly) { vcur.style.display = 'none'; return; }
+    vcur.style.display = 'block';
+    vcur.style.left = `${rt.rfbCur.x * 100}%`;
+    vcur.style.top = `${rt.rfbCur.y * 100}%`;
+  };
+  let tState = null;
+  let lastTap = 0;
+  let lastMoveT = 0;
+  canvas.addEventListener('touchstart', (e) => {
+    if (!rt.touchMode || rt.state.viewOnly) return;
+    e.preventDefault();
+    const t0 = e.touches[0];
+    if (e.touches.length === 1) {
+      const lp = setTimeout(() => {
+        if (tState && !tState.moved && tState.count === 1) {
+          tState.longPressed = true;
+          const px = Math.floor(rt.rfbCur.x * Math.max(1, canvas.width - 1));
+          const py = Math.floor(rt.rfbCur.y * Math.max(1, canvas.height - 1));
+          rt.client?.sendPointer(RFB_BUTTON.RIGHT, px, py);
+          rt.client?.sendPointer(0, px, py);
+        }
+      }, 500);
+      tState = { count: 1, sx: t0.clientX, sy: t0.clientY, lx: t0.clientX, ly: t0.clientY, moved: false, longPressed: false, lp, at: Date.now() };
+    } else if (e.touches.length === 2) {
+      if (tState?.lp) clearTimeout(tState.lp);
+      const t1 = e.touches[1];
+      const mx = (t0.clientX + t1.clientX) / 2, my = (t0.clientY + t1.clientY) / 2;
+      tState = { count: 2, sx: mx, sy: my, lx: mx, ly: my, moved: false, longPressed: false, lp: null, at: Date.now() };
+    }
+    placeRfbCursor();
+  }, { passive: false });
+  canvas.addEventListener('touchmove', (e) => {
+    if (!rt.touchMode || rt.state.viewOnly || !tState) return;
+    e.preventDefault();
+    const now = performance.now();
+    if (tState.count === 1 && e.touches.length === 1) {
+      const t0 = e.touches[0];
+      const dx = t0.clientX - tState.lx, dy = t0.clientY - tState.ly;
+      if (Math.hypot(t0.clientX - tState.sx, t0.clientY - tState.sy) > 6) {
+        tState.moved = true;
+        if (tState.lp) { clearTimeout(tState.lp); tState.lp = null; }
+      }
+      tState.lx = t0.clientX; tState.ly = t0.clientY;
+      const r = canvas.getBoundingClientRect();
+      rt.rfbCur.x = Math.max(0, Math.min(1, rt.rfbCur.x + (dx * 1.25) / Math.max(1, r.width)));
+      rt.rfbCur.y = Math.max(0, Math.min(1, rt.rfbCur.y + (dy * 1.25) / Math.max(1, r.height)));
+      placeRfbCursor();
+      if (now - lastMoveT >= 28) {
+        lastMoveT = now;
+        const px = Math.floor(rt.rfbCur.x * Math.max(1, canvas.width - 1));
+        const py = Math.floor(rt.rfbCur.y * Math.max(1, canvas.height - 1));
+        rt.lastPointer = { x: px, y: py };
+        rt.client?.sendPointer(rt.mask, px, py);
+      }
+    } else if (e.touches.length === 2) {
+      const t0 = e.touches[0], t1 = e.touches[1];
+      const my = (t0.clientY + t1.clientY) / 2;
+      const dy = my - tState.ly;
+      if (Math.abs(dy) > 12) {
+        tState.moved = true;
+        tState.ly = my;
+        const bit = dy > 0 ? RFB_BUTTON.WHEEL_UP : RFB_BUTTON.WHEEL_DOWN;
+        rt.client?.sendPointer(bit, rt.lastPointer.x, rt.lastPointer.y);
+        rt.client?.sendPointer(0, rt.lastPointer.x, rt.lastPointer.y);
+      }
+    }
+  }, { passive: false });
+  canvas.addEventListener('touchend', (e) => {
+    if (!rt.touchMode || rt.state.viewOnly || !tState) return;
+    e.preventDefault();
+    if (tState.lp) clearTimeout(tState.lp);
+    if (!tState.moved && !tState.longPressed) {
+      const px = Math.floor(rt.rfbCur.x * Math.max(1, canvas.width - 1));
+      const py = Math.floor(rt.rfbCur.y * Math.max(1, canvas.height - 1));
+      if (tState.count === 2) {
+        rt.client?.sendPointer(RFB_BUTTON.RIGHT, px, py);
+        rt.client?.sendPointer(0, px, py);
+      } else if (Date.now() - tState.at < 380) {
+        const now = Date.now();
+        const clicks = now - lastTap < 320 ? 2 : 1;
+        lastTap = now;
+        for (let i = 0; i < clicks; i += 1) {
+          rt.client?.sendPointer(RFB_BUTTON.LEFT, px, py);
+          rt.client?.sendPointer(0, px, py);
+        }
+      }
+    }
+    if (e.touches.length === 0) tState = null;
+  }, { passive: false });
+}
+
+// ---------------------------------------------------------------- unified key/text dispatch (vkbd + Runa AI)
+
+const SPECIAL_KEYSYM = {
+  Escape: 0xff1b, Tab: 0xff09, Enter: 0xff0d, Backspace: 0xff08, Delete: 0xffff,
+  Home: 0xff50, End: 0xff57, PageUp: 0xff55, PageDown: 0xff56,
+  ArrowLeft: 0xff51, ArrowUp: 0xff52, ArrowRight: 0xff53, ArrowDown: 0xff54,
+  Hangul: 0xff31,
+  F1: 0xffbe, F2: 0xffbf, F3: 0xffc0, F4: 0xffc1, F5: 0xffc2, F6: 0xffc3,
+  F7: 0xffc4, F8: 0xffc5, F9: 0xffc6, F10: 0xffc7, F11: 0xffc8, F12: 0xffc9,
+};
+const MOD_KEYSYM = { ctrl: 0xffe3, alt: 0xffe9, meta: 0xffeb, shift: 0xffe1 };
+const KEY_TO_MAC = {
+  Escape: 53, Tab: 48, Enter: 36, Backspace: 51, Delete: 117,
+  Home: 115, End: 119, PageUp: 116, PageDown: 121,
+  ArrowLeft: 123, ArrowRight: 124, ArrowDown: 125, ArrowUp: 126,
+  F1: 122, F2: 120, F3: 99, F4: 118, F5: 96, F6: 97,
+  F7: 98, F8: 100, F9: 101, F10: 109, F11: 103, F12: 111,
+  c: 8, v: 9, z: 6, a: 0, s: 1, d: 2, f: 3, x: 7, q: 12, w: 13, r: 15, l: 37,
+};
+const KEY_TO_SSH = {
+  Escape: '\x1b', Tab: '\t', Enter: '\r', Backspace: '\x7f', Delete: '\x1b[3~',
+  Home: '\x1b[H', End: '\x1b[F', PageUp: '\x1b[5~', PageDown: '\x1b[6~',
+  ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D',
+  F1: '\x1bOP', F2: '\x1bOQ', F3: '\x1bOR', F4: '\x1bOS',
+  F5: '\x1b[15~', F6: '\x1b[17~', F7: '\x1b[18~', F8: '\x1b[19~',
+  F9: '\x1b[20~', F10: '\x1b[21~', F11: '\x1b[23~', F12: '\x1b[24~',
+};
+
+function sendActionToTile(rt, act) {
+  if (!rt || !rt.client || !act) return;
+  if (act.action === 'type_text') {
+    const text = String(act.text || '');
+    if (rt.kind === 'ssh') {
+      rt.client.sendData(text + (act.enter ? '\r' : ''));
+      rt.client.focus?.();
+      return;
+    }
+    if (rt.state.viewOnly) { flashViewOnly(rt); return; }
+    if (rt.kind === 'agent') {
+      if (text) rt.client.sendText(text);
+      if (act.enter) rt.client.sendKeyTap(36, 'Enter');
+      return;
+    }
+    for (const ch of text) {
+      const cp = ch.codePointAt(0);
+      if (cp >= 32 && cp <= 126) {
+        rt.client.sendKey(true, cp);
+        rt.client.sendKey(false, cp);
+      }
+    }
+    if (act.enter) {
+      rt.client.sendKey(true, 0xff0d);
+      rt.client.sendKey(false, 0xff0d);
+    }
+    return;
+  }
+
+  if (act.action === 'send_key') {
+    const key = String(act.key || '');
+    const mods = Array.isArray(act.mods) ? act.mods : [];
+    if (rt.kind === 'ssh') {
+      let seq = KEY_TO_SSH[key] || (key.length === 1 ? key : '');
+      if (mods.includes('ctrl') && key.length === 1) {
+        const code = key.toUpperCase().charCodeAt(0);
+        if (code >= 64 && code <= 95) seq = String.fromCharCode(code - 64);
+      }
+      if (mods.includes('alt') && seq) seq = `\x1b${seq}`;
+      if (seq) rt.client.sendData(seq);
+      rt.client.focus?.();
+      return;
+    }
+    if (rt.state.viewOnly) { flashViewOnly(rt); return; }
+    if (rt.kind === 'agent') {
+      if (key === 'Hangul') { rt.client.triggerHanEng(); return; }
+      const code = KEY_TO_MAC[key] ?? KEY_TO_MAC[key.toLowerCase()];
+      if (code !== undefined) {
+        if (mods.length) rt.client.sendInput({ cmd: 'combo', mods, code, key });
+        else rt.client.sendKeyTap(code, key);
+      } else if (key.length === 1) {
+        rt.client.sendText(key);
+      }
+      return;
+    }
+    // VNC / RDP
+    const sym = SPECIAL_KEYSYM[key] ?? (key.length === 1 ? key.codePointAt(0) : null);
+    if (!sym) return;
+    const modSyms = mods.map((m) => MOD_KEYSYM[m]).filter(Boolean);
+    for (const ms of modSyms) rt.client.sendKey(true, ms);
+    rt.client.sendKey(true, sym);
+    rt.client.sendKey(false, sym);
+    for (const ms of [...modSyms].reverse()) rt.client.sendKey(false, ms);
+  }
+}
+
+function toggleTileTouchMode(rt) {
+  if (!rt) return false;
+  if (rt.kind === 'agent') return rt.client?.toggleInputMode?.() === 'touch';
+  rt.touchMode = !rt.touchMode;
+  const vcur = rt.el.querySelector('.rfb-vcursor');
+  if (vcur) vcur.style.display = rt.touchMode && !rt.state.viewOnly ? 'block' : 'none';
+  return rt.touchMode;
 }
 
 // ---------------------------------------------------------------- init & bindings
@@ -1378,11 +1652,9 @@ function bindUI() {
   $('#btn-open-all-empty')?.addEventListener('click', openAllFiltered);
   $('#btn-close-all')?.addEventListener('click', closeAllTiles);
   $('#btn-toggle-sidebar')?.addEventListener('click', () => {
-    sidebarEl?.classList.toggle('collapsed');
-    if (wallState.preset === 'auto') {
-      requestAnimationFrame(() => { applyGridPositions(); applyAllTileGeometry(); });
-    }
+    setSidebarOpen(sidebarEl?.classList.contains('collapsed'));
   });
+  sidebarBackdropEl?.addEventListener('click', () => setSidebarOpen(false));
   $('#btn-dialog-cancel').addEventListener('click', () => dialogEl.close());
   field('protocol').addEventListener('change', () => {
     if (!editingId) field('port').value = DEFAULT_PORTS[field('protocol').value] || 5900;
@@ -1433,9 +1705,32 @@ async function init() {
     }
   }
   if (wallState.preset !== 'free' && wallState.tiles.length > 0) applyGridPositions();
+  if (isMobileViewport()) setSidebarOpen(false);
   updatePresetButtons();
   applyAllTileGeometry();
   renderHosts();
+
+  vkbdChat = initVkbdAndChat({
+    base: BASE,
+    getActiveTile: () => (activeTileId ? tiles.get(activeTileId) : tiles.values().next().value || null),
+    listHostsSummary: () => buildUnifiedHosts().map((h) => ({
+      key: h.key,
+      name: h.name,
+      kind: h.kind,
+      open: Boolean(findTileByConnectionKey(h.key)),
+      portrait: Boolean(h.dims && h.dims.h > h.dims.w),
+    })),
+    openHostByKey: (key) => {
+      const found = buildUnifiedHosts().find((h) => h.key === key);
+      if (found) openHost(found);
+      else topStatus(`호스트를 찾을 수 없음: ${key}`);
+    },
+    setPreset,
+    sendToTile: sendActionToTile,
+    toggleTileTouchMode,
+    topStatus,
+  });
+  if (wallState.tiles.length > 0 && !activeTileId) setActiveTile(wallState.tiles[0].id);
   if (new URLSearchParams(location.search).get('add') === '1') openDialog(null);
 }
 

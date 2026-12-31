@@ -17,8 +17,9 @@ import { createSshProxySession } from './ssh_proxy.mjs';
 import { createRdpProxySession } from './rdp_proxy.mjs';
 import { StreamAdapter } from './stream_adapter.mjs';
 import { handleStreamsRequest } from './streams_api.mjs';
+import { handleAssistantRequest } from './assistant_api.mjs';
 
-export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs = 10000, dataDir = process.env.KEYHELM_DATA_DIR } = {}) {
+export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs = 10000, dataDir = process.env.KEYHELM_DATA_DIR, llmConfig } = {}) {
   const nodes = new Map();
   // VNC connection profiles & wall layouts persist outside the repo (mode 0600).
   const connections = new ConnectionStore({ dataDir });
@@ -183,6 +184,7 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
       '/rfb_client.js': 'rfb_client.js',
       '/ssh_term.js': 'ssh_term.js',
       '/stream_tile.js': 'stream_tile.js',
+      '/vkbd_chat.js': 'vkbd_chat.js',
       '/stream': 'stream.html',
       '/stream.js': 'stream.js',
     };
@@ -248,6 +250,7 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
       return sendJson(res, 200, { ok: true, ts: Date.now(), rooms, leases: leaseManager.listLeases() });
     }
     if (await handleStreamsRequest({ req, res, url, streamAdapter })) return;
+    if (await handleAssistantRequest({ req, res, url, llmConfig })) return;
     if (await handleBridgesRequest({ req, res, url, nodes, adapters })) return;
     if (await handleAdaptersRequest({ req, res, url, nodes, adapters })) return;
     if (await handleMcpRequest({ req, res, url, router: mcpRouter })) return;
