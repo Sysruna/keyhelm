@@ -82,6 +82,17 @@ test('broker serves /console, /ssh_term.js, and /api/connections/:id/rdp-file wi
 
     const vkbdJsRes = await fetch(`${base}/vkbd_chat.js`);
     assert.equal(vkbdJsRes.status, 200);
+    assert.match(await vkbdJsRes.text(), /AbortController/);
+
+    const streamJsRes = await fetch(`${base}/stream.js`);
+    assert.equal(streamJsRes.status, 200);
+    const streamJs = await streamJsRes.text();
+    assert.match(streamJs, /escHtml/);
+    assert.match(streamJs, /visibilitychange/);
+
+    const appJsRes = await fetch(`${base}/app.js`);
+    assert.equal(appJsRes.status, 200);
+    assert.match(await appJsRes.text(), /visibilitychange/);
 
     const rootRes = await fetch(`${base}/`);
     assert.equal(rootRes.status, 200);

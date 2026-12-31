@@ -1779,12 +1779,36 @@ function bindUI() {
   if (typeof ResizeObserver === 'function' && wallEl) {
     new ResizeObserver(relayoutNow).observe(wallEl);
   }
+  let streamPollTimer = null;
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (dialogEl?.open) return;
+    const ae = document.activeElement;
+    if (ae && (ae.tagName === 'CANVAS' || ae.classList?.contains('agent-ime') || ae.classList?.contains('ssh-ime'))) return;
+    const chatDrawer = document.getElementById('chat-drawer');
+    if (chatDrawer && !chatDrawer.hidden) {
+      document.getElementById('chat-close')?.click();
+      return;
+    }
+    if (wallState.maxTileId) {
+      wallState.maxTileId = null;
+      applyAllTileGeometry();
+      saveLayoutLocal();
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) loadStreams().catch(() => {});
+  });
   window.addEventListener('beforeunload', () => {
+    if (streamPollTimer) clearInterval(streamPollTimer);
     for (const rt of tiles.values()) {
       if (rt.reconnectTimer) { clearTimeout(rt.reconnectTimer); rt.reconnectTimer = null; }
       disconnectClient(rt);
     }
   });
+  streamPollTimer = setInterval(() => {
+    if (!document.hidden) loadStreams().catch(() => {});
+  }, 10000);
 }
 
 function setupVisualViewportSync() {
@@ -1845,7 +1869,6 @@ async function init() {
   bindUI();
   await Promise.all([loadStreams(), loadConnections()]);
   await loadLayout();
-  setInterval(() => { loadStreams().catch(() => {}); }, 10000);
 
   const byKey = new Map(buildUnifiedHosts().map((h) => [h.key, h]));
   wallState.tiles = wallState.tiles.filter((t) => byKey.has(t.connectionId));

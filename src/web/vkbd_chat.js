@@ -185,10 +185,11 @@ export function initVkbdAndChat(bridge) {
 
   async function ensureStatus() {
     if (statusLoaded) return;
-    statusLoaded = true;
     try {
       const r = await fetch(`${base}/api/assistant/status`);
+      if (!r.ok) throw new Error(`http_${r.status}`);
       const d = await r.json();
+      statusLoaded = true;
       if (d?.brand && chatBrandEl) chatBrandEl.textContent = d.brand;
       assistantEnabled = Boolean(d?.enabled);
       if (chatModeSel && Array.isArray(d?.modes) && d.modes.length) {
@@ -283,11 +284,14 @@ export function initVkbdAndChat(bridge) {
     appendMsg('user', prompt);
     if (chatInput) chatInput.value = '';
     const pending = appendMsg('assistant', '생각 중…');
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 45_000);
     try {
       const mode = chatModeSel?.value || 'runa-default';
       const r = await fetch(`${base}/api/assistant/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: ac.signal,
         body: JSON.stringify({
           mode,
           messages: history.slice(-12),
@@ -303,10 +307,13 @@ export function initVkbdAndChat(bridge) {
         history.push({ role: 'assistant', content: reply });
         appendMsg('assistant', reply, d.actions || []);
       }
-    } catch {
+    } catch (err) {
       pending?.remove();
-      appendMsg('assistant', '네트워크 오류로 응답을 받지 못했습니다.');
+      appendMsg('assistant', err?.name === 'AbortError'
+        ? '응답 시간이 초과되었습니다(45초). 잠시 후 다시 시도해 주세요.'
+        : '네트워크 오류로 응답을 받지 못했습니다.');
     } finally {
+      clearTimeout(timer);
       busy = false;
       if (chatSendBtn) chatSendBtn.disabled = false;
       chatInput?.focus?.();

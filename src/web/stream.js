@@ -166,12 +166,17 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
     updateAgentDoc();
   }
 
+  const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+  const multiImgs = new Map();
+
   async function refreshHosts() {
     const { status, data } = await api('/api/streams');
     if (status !== 200 || !data.ok) return;
     hosts = data.hosts || [];
     const want = hostSelect.value || qs.get('nodeId') || (hosts[0]?.nodeId || '');
-    hostSelect.innerHTML = hosts.map((h) => `<option value="${h.nodeId}">${h.label || h.nodeId} [${h.os || ''}] (${h.status})</option>`).join('');
+    hostSelect.innerHTML = hosts.map((h) => `<option value="${escHtml(h.nodeId)}">${escHtml(h.label || h.nodeId)} [${escHtml(h.os || '')}] (${escHtml(h.status)})</option>`).join('');
     if (want && hosts.some((h) => h.nodeId === want)) hostSelect.value = want;
     const sel = hosts.find((h) => h.nodeId === hostSelect.value) || hosts[0];
     if (sel) renderState(sel);
@@ -180,19 +185,23 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
 
   function renderMultiGrid() {
     multiGrid.innerHTML = '';
+    multiImgs.clear();
     for (const h of hosts) {
       const card = document.createElement('div');
       const isSel = activeHost && activeHost.nodeId === h.nodeId;
       const tk = h.takeover || {};
       const ls = h.lease || {};
+      const statusCls = h.status === 'online' ? 'ok' : h.status === 'stale' ? 'warn' : 'err';
       card.className = `tile${isSel ? ' selected' : ''}${tk.border === 'amber' ? ' amber' : ls.state === 'LOCKED_BY_CONTROLLER' ? ' control' : ''}`;
       card.innerHTML =
-        `<div class="tile-head"><strong>${h.label || h.nodeId}</strong>` +
-        `<span class="pill ${h.status === 'online' ? 'ok' : h.status === 'stale' ? 'warn' : 'err'}">${h.status}</span>` +
-        `<span class="pill">${ls.state === 'LOCKED_BY_CONTROLLER' ? `#${ls.fencingToken}` : 'IDLE'}</span>` +
-        `<span class="pill" style="margin-left:auto">${h.os || ''}</span></div>` +
-        `<div class="tile-body"><img id="mt_${h.nodeId}" alt="${h.label || h.nodeId}"></div>` +
-        `<div class="tile-foot"><span>${h.mode || h.transport || ''}</span><span>${h.accessibilityReady ? '제어가능' : '보기전용'}</span></div>`;
+        `<div class="tile-head"><strong>${escHtml(h.label || h.nodeId)}</strong>` +
+        `<span class="pill ${statusCls}">${escHtml(h.status)}</span>` +
+        `<span class="pill">${ls.state === 'LOCKED_BY_CONTROLLER' ? `#${escHtml(ls.fencingToken)}` : 'IDLE'}</span>` +
+        `<span class="pill" style="margin-left:auto">${escHtml(h.os || '')}</span></div>` +
+        `<div class="tile-body"><img alt="${escHtml(h.label || h.nodeId)}"></div>` +
+        `<div class="tile-foot"><span>${escHtml(h.mode || h.transport || '')}</span><span>${h.accessibilityReady ? '제어가능' : '보기전용'}</span></div>`;
+      const img = card.querySelector('img');
+      if (img) multiImgs.set(h.nodeId, img);
       card.onclick = () => {
         hostSelect.value = h.nodeId;
         toggleMulti(false);
@@ -203,7 +212,7 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
   }
 
   async function refreshMultiFrames() {
-    if (!multiMode) return;
+    if (!multiMode || document.hidden) return;
     for (const h of hosts) {
       if (h.status === 'offline') continue;
       let rec = multiTickets.get(h.nodeId);
@@ -217,10 +226,10 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
           multiTickets.set(h.nodeId, rec);
         } else continue;
       }
-      const img = document.getElementById(`mt_${h.nodeId}`);
+      const img = multiImgs.get(h.nodeId);
       if (!img) continue;
       const baseSnap = (location.protocol === 'https:' || !rec.host.snapshotUrl)
-        ? `${apiBase}/api/streams/${h.nodeId}/frame.jpg`
+        ? `${apiBase}/api/streams/${encodeURIComponent(h.nodeId)}/frame.jpg`
         : rec.host.snapshotUrl;
       const sep = baseSnap.includes('?') ? '&' : '?';
       img.src = `${baseSnap}${sep}ticket=${encodeURIComponent(rec.ticket)}&_=${Date.now()}`;
@@ -788,8 +797,8 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
     await refreshHosts();
   };
 
-  setInterval(async () => {
-    if (!pc || pc.connectionState !== 'connected') { statsText.textContent = ''; return; }
+  const statsTimer = setInterval(async () => {
+    if (document.hidden || !pc || pc.connectionState !== 'connected') { if (!pc || pc.connectionState !== 'connected') statsText.textContent = ''; return; }
     try {
       const rep = await pc.getStats();
       rep.forEach((s) => {
@@ -804,5 +813,15 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
     if (qs.get('view') === 'multi') toggleMulti(true);
     else if (qs.get('autoconnect') === '1' && hosts.length) issueAndConnect('viewer');
   });
-  setInterval(refreshHosts, 4000);
+  const hostPollTimer = setInterval(() => {
+    if (!document.hidden) refreshHosts().catch(() => {});
+  }, 4000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshHosts().catch(() => {});
+  });
+  window.addEventListener('beforeunload', () => {
+    clearInterval(statsTimer);
+    clearInterval(hostPollTimer);
+    if (multiTimer) clearInterval(multiTimer);
+  });
 })();
