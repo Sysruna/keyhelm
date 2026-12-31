@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>KeyHelm — VNC 관제 콘솔</title>
+  <title>KeyHelm — 통합 원격 콘솔 (VNC · SSH · RDP)</title>
   <style>
     :root {
       --bg: #020617;
@@ -142,6 +142,16 @@
     .tile.vo-blocked .tile-body canvas { cursor: not-allowed; }
     .tile.vo-flash { animation: voflash .35s ease; }
     @keyframes voflash { 0% { box-shadow: 0 0 0 3px var(--warn); } 100% { box-shadow: 0 6px 22px rgba(0, 0, 0, .45); } }
+    .badge.ssh { background: #14532d; color: #bbf7d0; }
+    .badge.rdp { background: #4c1d95; color: #ddd6fe; }
+    .ssh-host { position: absolute; inset: 0; background: #020617; }
+    .ssh-term { position: relative; width: 100%; height: 100%; overflow-y: auto; padding: 7px 8px; background: #020617; color: #e2e8f0; cursor: text; }
+    .ssh-screen { margin: 0; font: 12.5px/16.5px ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans KR", monospace; white-space: pre; }
+    .ssh-screen .cur { background: #38bdf8; color: #020617; }
+    .ssh-ime { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; }
+    .dialog textarea { background: #0b1220; color: #f8fafc; border: 1px solid var(--line-2); border-radius: 6px; padding: 8px 10px; font: 11px/1.4 ui-monospace, monospace; resize: vertical; }
+    .nav-link { text-decoration: none; background: #1e293b; color: #e2e8f0; border: 1px solid var(--line-2); border-radius: 6px; padding: 5px 10px; font-size: 12px; }
+    .nav-link:hover { border-color: var(--accent); }
 
     .dialog {
       background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2);
@@ -163,7 +173,8 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><strong>KeyHelm</strong><span>VNC 관제 콘솔</span></div>
+    <div class="brand"><strong>KeyHelm</strong><span>통합 원격 콘솔</span></div>
+    <a href="./" class="nav-link" title="M1 · Ubuntu · Windows 실시간 화면">⚡ 실시간 화면</a>
     <div class="group presets" role="group" aria-label="레이아웃 프리셋">
       <button type="button" data-preset="1x1" title="1×1 격자">1×1</button>
       <button type="button" data-preset="2x2" title="2×2 격자">2×2</button>
@@ -177,12 +188,12 @@
 
   <div class="app">
     <aside class="sidebar">
-      <div class="side-head"><span>VNC 연결</span><span id="conn-count" class="count">0</span></div>
+      <div class="side-head"><span>원격 연결 (VNC · SSH · RDP)</span><span id="conn-count" class="count">0</span></div>
       <div id="conn-list" class="conn-list"></div>
       <div id="empty-connections" class="empty-side" hidden>
         <div class="empty-icon">🖥️</div>
-        <p><b>등록된 VNC 연결이 없습니다</b></p>
-        <p class="muted">VNC 주소·포트·암호를 입력해<br />첫 연결을 추가하세요.</p>
+        <p><b>등록된 원격 연결이 없습니다</b></p>
+        <p class="muted">VNC · SSH · RDP 주소와 인증 정보를 입력해<br />첫 연결을 추가하세요.</p>
         <button type="button" id="btn-empty-add" class="primary">+ 연결 추가</button>
       </div>
     </aside>
@@ -198,23 +209,42 @@
 
   <dialog id="conn-dialog" class="dialog">
     <form id="conn-form">
-      <h2 id="dialog-title">VNC 연결 추가</h2>
-      <label>표시 이름 <input name="name" maxlength="120" placeholder="예: 사무실 PC" /></label>
+      <h2 id="dialog-title">원격 연결 추가</h2>
+      <label>표시 이름 <input name="name" maxlength="120" placeholder="예: 사무실 PC / 우분투 SSH" /></label>
       <div class="row">
-        <label class="grow">주소 (호스트 / IP) <input name="host" required maxlength="255" placeholder="198.51.100.20" autocomplete="off" /></label>
+        <label class="grow">주소 (호스트 / IP) <input name="host" required maxlength="255" placeholder="192.168.45.191" autocomplete="off" /></label>
         <label class="port">포트 <input name="port" type="number" min="1" max="65535" value="5900" /></label>
       </div>
       <div class="row">
         <label class="grow">프로토콜
-          <select name="protocol"><option value="vnc">VNC (RFB)</option></select>
+          <select name="protocol">
+            <option value="vnc">VNC (RFB · 기본 5900)</option>
+            <option value="ssh">SSH 터미널 (PTY · 기본 22)</option>
+            <option value="rdp">RDP 원격 데스크톱 (기본 3389)</option>
+          </select>
         </label>
         <label class="grow">그룹 <input name="group" maxlength="80" placeholder="선택" /></label>
       </div>
-      <label>암호 (선택 — 서버에만 저장되고 브라우저로 전송되지 않음)
+      <div class="row" id="user-row" hidden>
+        <label class="grow">사용자명 (SSH / RDP) <input name="username" maxlength="120" placeholder="예: asdf / Administrator" autocomplete="off" /></label>
+        <label class="grow" id="domain-wrap" hidden>도메인 (RDP 선택) <input name="domain" maxlength="120" placeholder="선택" autocomplete="off" /></label>
+      </div>
+      <label id="auth-type-row" hidden>SSH 인증 방식
+        <select name="authType">
+          <option value="password">비밀번호</option>
+          <option value="key">SSH 개인키 (PEM / OpenSSH)</option>
+        </select>
+      </label>
+      <label id="pw-row">암호 (선택 — 서버에만 저장되고 브라우저로 전송되지 않음)
         <input name="password" type="password" autocomplete="new-password" placeholder="선택" />
       </label>
       <label class="check" id="clear-pw-row" hidden><input name="clearPassword" type="checkbox" /> 저장된 암호 삭제</label>
-      <label class="check"><input name="viewOnly" type="checkbox" checked /> 기본 뷰온리(읽기 전용)로 열기</label>
+      <label id="key-row" hidden>SSH 개인키 (서버에만 0600 저장, 브라우저 미반환)
+        <textarea name="privateKey" rows="5" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+      </label>
+      <label class="check" id="clear-key-row" hidden><input name="clearPrivateKey" type="checkbox" /> 저장된 개인키 삭제</label>
+      <label class="check" id="ignore-cert-row" hidden><input name="ignoreCert" type="checkbox" checked /> RDP 자체 서명 인증서 허용 (LAN / xrdp 권장)</label>
+      <label class="check" id="vo-row"><input name="viewOnly" type="checkbox" checked /> 기본 뷰온리(읽기 전용)로 열기</label>
       <label>메모 <input name="note" maxlength="500" placeholder="선택" /></label>
       <div class="dialog-actions">
         <button type="button" id="btn-dialog-cancel">취소</button>
@@ -224,6 +254,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

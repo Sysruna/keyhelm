@@ -8,7 +8,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 export const DEFAULT_VNC_PORT = 5900;
-export const SUPPORTED_PROTOCOLS = Object.freeze(['vnc']);
+export const DEFAULT_PORTS = Object.freeze({ vnc: 5900, ssh: 22, rdp: 3389 });
+export const SUPPORTED_PROTOCOLS = Object.freeze(['vnc', 'ssh', 'rdp']);
+export const SUPPORTED_AUTH_TYPES = Object.freeze(['password', 'key']);
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
@@ -46,16 +48,22 @@ function cleanText(value, max = MAX_TEXT) {
 }
 
 export function sanitizeConnection(raw) {
+  const protocol = SUPPORTED_PROTOCOLS.includes(raw.protocol) ? raw.protocol : 'vnc';
   return {
     id: raw.id,
     name: raw.name || '',
-    protocol: raw.protocol || 'vnc',
+    protocol,
     host: raw.host || '',
-    port: Number(raw.port) || DEFAULT_VNC_PORT,
+    port: Number(raw.port) || DEFAULT_PORTS[protocol] || DEFAULT_VNC_PORT,
+    username: raw.username || '',
+    domain: raw.domain || '',
+    authType: raw.authType === 'key' ? 'key' : 'password',
+    ignoreCert: raw.ignoreCert !== false,
     viewOnly: raw.viewOnly !== false,
     group: raw.group || '',
     note: raw.note || '',
     hasPassword: Boolean(raw.password),
+    hasPrivateKey: Boolean(raw.privateKey),
     createdAt: raw.createdAt || null,
     updatedAt: raw.updatedAt || null,
   };
@@ -116,24 +124,34 @@ export class ConnectionStore {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, error: 'invalid_body' };
     const host = validateHost(input.host);
     if (host.error) return { ok: false, error: host.error };
-    const port = validateNumberPort(input.port === undefined ? DEFAULT_VNC_PORT : input.port);
-    if (port.error) return { ok: false, error: port.error };
     const protocol = cleanText(input.protocol || 'vnc', 32).toLowerCase() || 'vnc';
     if (!SUPPORTED_PROTOCOLS.includes(protocol)) return { ok: false, error: `unsupported_protocol:${protocol}` };
+    const defPort = DEFAULT_PORTS[protocol] || DEFAULT_VNC_PORT;
+    const port = validateNumberPort(input.port === undefined || input.port === '' ? defPort : input.port, { fallback: defPort });
+    if (port.error) return { ok: false, error: port.error };
 
     const all = this._readAll();
     let id;
     do { id = `conn_${crypto.randomBytes(4).toString('hex')}`; } while (all.some((c) => c.id === id));
     const now = new Date().toISOString();
     const password = typeof input.password === 'string' && input.password.length > 0 ? input.password : null;
+    const privateKey = typeof input.privateKey === 'string' && input.privateKey.trim().length > 0
+      ? `${input.privateKey.replace(/\r\n/g, '\n').trimEnd()}\n`
+      : null;
+    const authType = input.authType === 'key' ? 'key' : 'password';
     const record = {
       id,
       name: cleanText(input.name, 120) || host.value,
       protocol,
       host: host.value,
       port: port.value,
+      username: cleanText(input.username, 120),
+      domain: cleanText(input.domain, 120),
+      authType,
+      ignoreCert: input.ignoreCert === undefined ? true : Boolean(input.ignoreCert),
       password,
-      viewOnly: input.viewOnly === undefined ? true : Boolean(input.viewOnly),
+      privateKey,
+      viewOnly: input.viewOnly === undefined ? (protocol !== 'ssh') : Boolean(input.viewOnly),
       group: cleanText(input.group, 80),
       note: cleanText(input.note, 500),
       createdAt: now,
@@ -168,14 +186,22 @@ export class ConnectionStore {
       next.protocol = protocol;
     }
     if (patch.name !== undefined) next.name = cleanText(patch.name, 120) || next.host;
+    if (patch.username !== undefined) next.username = cleanText(patch.username, 120);
+    if (patch.domain !== undefined) next.domain = cleanText(patch.domain, 120);
+    if (patch.authType !== undefined) next.authType = patch.authType === 'key' ? 'key' : 'password';
+    if (patch.ignoreCert !== undefined) next.ignoreCert = Boolean(patch.ignoreCert);
     if (patch.viewOnly !== undefined) next.viewOnly = Boolean(patch.viewOnly);
     if (patch.group !== undefined) next.group = cleanText(patch.group, 80);
     if (patch.note !== undefined) next.note = cleanText(patch.note, 500);
 
-    // Password rules: empty/omitted keeps the existing password; a new non-empty
-    // value replaces it; clearPassword explicitly removes it.
+    // Password / privateKey rules: empty/omitted keeps existing secret; a new non-empty
+    // value replaces it; clearPassword / clearPrivateKey explicitly removes it.
     if (patch.clearPassword === true) next.password = null;
     else if (typeof patch.password === 'string' && patch.password.length > 0) next.password = patch.password;
+    if (patch.clearPrivateKey === true) next.privateKey = null;
+    else if (typeof patch.privateKey === 'string' && patch.privateKey.trim().length > 0) {
+      next.privateKey = `${patch.privateKey.replace(/\r\n/g, '\n').trimEnd()}\n`;
+    }
 
     next.updatedAt = new Date().toISOString();
     all[idx] = next;
@@ -285,10 +311,41 @@ export async function handleVncApiRequest({ req, res, url, connections, layouts 
     return true;
   }
 
-  // /api/connections/:id
+  // /api/connections/:id(/rdp-file)
   const rest = p.slice('/api/connections/'.length);
-  const id = decodeURIComponent(rest.split('/')[0] || '');
+  const segs = rest.split('/');
+  const id = decodeURIComponent(segs[0] || '');
+  const sub = segs[1] || '';
   if (!id) { sendJson(res, 404, { ok: false, error: 'not_found' }); return true; }
+
+  if (sub === 'rdp-file' && req.method === 'GET') {
+    const c = connections.get(id);
+    if (!c) { sendJson(res, 404, { ok: false, error: 'not_found' }); return true; }
+    if (c.protocol !== 'rdp') { sendJson(res, 400, { ok: false, error: 'not_rdp_connection' }); return true; }
+    const addr = c.port && c.port !== 3389 ? `${c.host}:${c.port}` : c.host;
+    const lines = [
+      'screen mode id:i:2',
+      'use multimon:i:0',
+      'session bpp:i:24',
+      'compression:i:1',
+      `full address:s:${addr}`,
+      'prompt for credentials:i:1',
+      'authentication level:i:2',
+      'enablecredsspsupport:i:1',
+      'redirectclipboard:i:1',
+    ];
+    if (c.username) lines.push(`username:s:${c.domain ? `${c.domain}\\${c.username}` : c.username}`);
+    const body = `${lines.join('\r\n')}\r\n`;
+    const safeName = (c.name || c.host || 'remote').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 64) || 'remote';
+    res.writeHead(200, {
+      'Content-Type': 'application/x-rdp; charset=utf-8',
+      'Content-Disposition': `attachment; filename="${safeName}.rdp"`,
+      'Content-Length': Buffer.byteLength(body),
+      'Cache-Control': 'no-store',
+    });
+    res.end(body);
+    return true;
+  }
 
   if (req.method === 'GET') {
     const c = connections.get(id);

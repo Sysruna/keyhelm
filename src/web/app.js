@@ -1,6 +1,10 @@
-// KeyHelm VNC 관제 콘솔 — 연결 프로필 관리 + 다중 화면 자유 레이아웃 월 + 뷰온리 제어.
-// 외부 의존성 없음. RFB 프로토콜은 ./rfb_client.js(순수 JS)가 담당한다.
+// KeyHelm 통합 원격 콘솔 — VNC · SSH · RDP 연결 관리 + 다중 화면 자유 레이아웃 월 + 뷰온리 제어.
+// 외부 의존성 없음.
 import { RfbClient, keysymForEvent, RFB_BUTTON } from './rfb_client.js';
+import { SshTermClient } from './ssh_term.js';
+
+const BASE = location.pathname.startsWith('/remote') ? '/remote' : '';
+const DEFAULT_PORTS = { vnc: 5900, ssh: 22, rdp: 3389 };
 
 const STORAGE_KEY = 'keyhelm.wall.v1';
 const DEFAULT_WALL = () => ({ preset: '2x2', tiles: [], z: 1, maxTileId: null });
@@ -64,6 +68,10 @@ function errorLabel(code, message) {
     case 'bad_rfb_banner': return 'VNC(RFB) 서버가 아닙니다';
     case 'unsupported_security_types': case 'unsupported_security_type': return '지원하지 않는 VNC 인증 방식입니다';
     case 'server_refused': return `VNC 서버가 연결을 거부했습니다${message ? ` (${message})` : ''}`;
+    case 'ssh_username_required': return 'SSH 사용자명을 입력하세요';
+    case 'ssh_credentials_required': return 'SSH 비밀번호 또는 개인키가 필요합니다';
+    case 'rdp_capacity_full': return '동시 RDP 세션 한도를 초과했습니다';
+    case 'rdp_closed': return 'RDP 세션이 종료되었습니다 (주소·포트·계정 확인)';
     default: return message || code || '연결 오류';
   }
 }
@@ -72,7 +80,7 @@ function errorLabel(code, message) {
 
 async function loadConnections() {
   try {
-    const data = await apiFetch('/api/connections');
+    const data = await apiFetch(`${BASE}/api/connections`);
     connections = Array.isArray(data.connections) ? data.connections : [];
   } catch (e) {
     connections = [];
@@ -98,22 +106,27 @@ function renderConnections() {
     nameSpan.textContent = conn.name || `${conn.host}:${conn.port}`;
     nameRow.appendChild(nameSpan);
     const badge = document.createElement('span');
-    badge.className = 'badge';
-    badge.textContent = (conn.protocol || 'vnc').toUpperCase();
+    const proto = (conn.protocol || 'vnc').toLowerCase();
+    badge.className = `badge ${proto}`;
+    badge.textContent = proto.toUpperCase();
     nameRow.appendChild(badge);
 
     const addr = document.createElement('div');
     addr.className = 'conn-addr';
-    addr.textContent = `${conn.host}:${conn.port}`;
+    addr.textContent = `${conn.username ? `${conn.username}@` : ''}${conn.host}:${conn.port}`;
 
     const meta = document.createElement('div');
     meta.className = 'conn-meta';
-    const voSpan = document.createElement('span');
-    voSpan.textContent = conn.viewOnly ? '👁️ 기본 읽기 전용' : '🖱️ 기본 제어 가능';
-    meta.appendChild(voSpan);
-    const pwSpan = document.createElement('span');
-    pwSpan.textContent = conn.hasPassword ? '🔒 암호 저장됨' : '암호 없음';
-    meta.appendChild(pwSpan);
+    if (proto !== 'ssh') {
+      const voSpan = document.createElement('span');
+      voSpan.textContent = conn.viewOnly ? '👁️ 기본 읽기 전용' : '🖱️ 기본 제어 가능';
+      meta.appendChild(voSpan);
+    }
+    const authSpan = document.createElement('span');
+    authSpan.textContent = conn.hasPrivateKey
+      ? '🗝️ 개인키 저장됨'
+      : (conn.hasPassword ? '🔒 암호 저장됨' : '인증 정보 없음');
+    meta.appendChild(authSpan);
     if (conn.group) {
       const g = document.createElement('span');
       g.textContent = `📁 ${conn.group}`;
@@ -143,27 +156,61 @@ function renderConnections() {
     delBtn.textContent = '삭제';
     delBtn.addEventListener('click', () => deleteConnection(conn));
     actions.append(openBtn, editBtn, delBtn);
+    if (proto === 'rdp') {
+      const rdpDl = document.createElement('a');
+      rdpDl.href = `${BASE}/api/connections/${encodeURIComponent(conn.id)}/rdp-file`;
+      rdpDl.className = 'nav-link';
+      rdpDl.style.padding = '3px 7px';
+      rdpDl.style.fontSize = '11px';
+      rdpDl.textContent = '.rdp';
+      rdpDl.title = '로컬 Windows/Mac RDP 클라이언트 파일 다운로드';
+      actions.appendChild(rdpDl);
+    }
 
     item.append(nameRow, addr, meta, actions);
     connListEl.appendChild(item);
   }
 }
 
+function syncDialogFields(isEdit = false, conn = null) {
+  const proto = (field('protocol').value || 'vnc').toLowerCase();
+  const isSsh = proto === 'ssh';
+  const isRdp = proto === 'rdp';
+  const authType = field('authType').value || 'password';
+  $('#user-row').hidden = !(isSsh || isRdp);
+  $('#domain-wrap').hidden = !isRdp;
+  $('#auth-type-row').hidden = !isSsh;
+  $('#key-row').hidden = !(isSsh && authType === 'key');
+  $('#pw-row').hidden = (isSsh && authType === 'key');
+  $('#ignore-cert-row').hidden = !isRdp;
+  $('#vo-row').hidden = isSsh;
+  $('#clear-pw-row').hidden = !(isEdit && conn && conn.hasPassword && !(isSsh && authType === 'key'));
+  $('#clear-key-row').hidden = !(isEdit && conn && conn.hasPrivateKey && isSsh && authType === 'key');
+}
+
 function openDialog(conn = null) {
   editingId = conn ? conn.id : null;
-  $('#dialog-title').textContent = conn ? 'VNC 연결 수정' : 'VNC 연결 추가';
+  $('#dialog-title').textContent = conn ? '원격 연결 수정' : '원격 연결 추가';
   formEl.reset();
+  const proto = (conn?.protocol || 'vnc').toLowerCase();
   field('name').value = conn?.name || '';
   field('host').value = conn?.host || '';
-  field('port').value = conn?.port || 5900;
-  field('protocol').value = conn?.protocol || 'vnc';
+  field('protocol').value = proto;
+  field('port').value = conn?.port || DEFAULT_PORTS[proto] || 5900;
+  field('username').value = conn?.username || '';
+  field('domain').value = conn?.domain || '';
+  field('authType').value = conn?.authType || 'password';
+  field('ignoreCert').checked = conn ? conn.ignoreCert !== false : true;
   field('group').value = conn?.group || '';
   field('note').value = conn?.note || '';
-  field('viewOnly').checked = conn ? Boolean(conn.viewOnly) : true;
+  field('viewOnly').checked = conn ? Boolean(conn.viewOnly) : (proto !== 'ssh');
   field('password').value = '';
   field('password').placeholder = conn && conn.hasPassword ? '비워두면 기존 암호 유지' : '선택';
-  $('#clear-pw-row').hidden = !(conn && conn.hasPassword);
+  field('privateKey').value = '';
+  field('privateKey').placeholder = conn && conn.hasPrivateKey ? '비워두면 기존 개인키 유지' : '-----BEGIN OPENSSH PRIVATE KEY-----';
   field('clearPassword').checked = false;
+  field('clearPrivateKey').checked = false;
+  syncDialogFields(Boolean(conn), conn);
   dialogErrorEl.hidden = true;
   dialogEl.showModal();
   field('host').focus();
@@ -178,28 +225,37 @@ async function submitDialog(ev) {
   ev.preventDefault();
   const host = field('host').value.trim();
   if (!host) { showDialogError('주소를 입력하세요.'); return; }
-  const port = Number(field('port').value || 5900);
+  const protocol = (field('protocol').value || 'vnc').toLowerCase();
+  const port = Number(field('port').value || DEFAULT_PORTS[protocol] || 5900);
   if (!Number.isInteger(port) || port < 1 || port > 65535) { showDialogError('포트는 1–65535 사이의 정수여야 합니다.'); return; }
   const payload = {
     name: field('name').value.trim(),
     host,
     port,
-    protocol: field('protocol').value || 'vnc',
+    protocol,
+    username: field('username').value.trim(),
+    domain: field('domain').value.trim(),
+    authType: field('authType').value || 'password',
+    ignoreCert: field('ignoreCert').checked,
     group: field('group').value.trim(),
     note: field('note').value.trim(),
-    viewOnly: field('viewOnly').checked,
+    viewOnly: protocol === 'ssh' ? false : field('viewOnly').checked,
   };
   const pw = field('password').value;
+  const pk = field('privateKey').value;
   if (editingId) {
     if (field('clearPassword').checked) payload.clearPassword = true;
     else if (pw.length > 0) payload.password = pw;
-  } else if (pw.length > 0) {
-    payload.password = pw;
+    if (field('clearPrivateKey').checked) payload.clearPrivateKey = true;
+    else if (pk.trim().length > 0) payload.privateKey = pk;
+  } else {
+    if (pw.length > 0) payload.password = pw;
+    if (pk.trim().length > 0) payload.privateKey = pk;
   }
   try {
     const res = editingId
-      ? await apiFetch(`/api/connections/${encodeURIComponent(editingId)}`, { method: 'PUT', body: JSON.stringify(payload) })
-      : await apiFetch('/api/connections', { method: 'POST', body: JSON.stringify(payload) });
+      ? await apiFetch(`${BASE}/api/connections/${encodeURIComponent(editingId)}`, { method: 'PUT', body: JSON.stringify(payload) })
+      : await apiFetch(`${BASE}/api/connections`, { method: 'POST', body: JSON.stringify(payload) });
     const saved = res.connection;
     dialogEl.close();
     await loadConnections();
@@ -226,7 +282,7 @@ async function deleteConnection(conn) {
     : `'${conn.name || conn.host}' 연결을 삭제할까요?`;
   if (!window.confirm(msg)) return;
   try {
-    await apiFetch(`/api/connections/${encodeURIComponent(conn.id)}`, { method: 'DELETE' });
+    await apiFetch(`${BASE}/api/connections/${encodeURIComponent(conn.id)}`, { method: 'DELETE' });
     for (const t of [...wallState.tiles]) {
       if (t.connectionId === conn.id) closeTile(t.id, { skipSave: true });
     }
@@ -244,7 +300,7 @@ function saveLayoutLocal() {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ wall: wallState })); } catch {}
   clearTimeout(serverSaveTimer);
   serverSaveTimer = setTimeout(() => {
-    apiFetch('/api/layouts', { method: 'PUT', body: JSON.stringify({ wall: wallState }) }).catch(() => {});
+    apiFetch(`${BASE}/api/layouts`, { method: 'PUT', body: JSON.stringify({ wall: wallState }) }).catch(() => {});
   }, 400);
 }
 
@@ -281,7 +337,7 @@ function sanitizeLoadedWall(wall) {
 async function loadLayout() {
   let wall = null;
   try {
-    const data = await apiFetch('/api/layouts');
+    const data = await apiFetch(`${BASE}/api/layouts`);
     if (data.layout && data.layout.wall) wall = data.layout.wall;
   } catch {}
   if (!wall) {
@@ -379,6 +435,7 @@ function createTileEl(state, conn, opts = {}) {
     </div>
     <div class="tile-body">
       <canvas tabindex="0"></canvas>
+      <div class="ssh-host" hidden></div>
       <div class="tile-msg" hidden></div>
     </div>
     <div class="tile-resize" title="가로·세로 크기 조절"></div>`;
@@ -482,6 +539,8 @@ function toggleMaximize(tileId) {
 const FATAL_CONNECT_ERRORS = new Set([
   'authentication_failed', 'password_required', 'unsupported_security_types', 'unsupported_security_type',
   'unsupported_protocol', 'server_refused', 'bad_rfb_banner', 'bad_server_init',
+  'ssh_username_required', 'ssh_credentials_required', 'invalid_ssh_host', 'invalid_rdp_host',
+  'rdp_capacity_full', 'rdp_closed',
 ]);
 
 function disconnectClient(rt) {
@@ -499,7 +558,29 @@ function connectTile(rt) {
   rt.heldKeys.clear();
   rt.mask = 0;
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const url = `${proto}//${location.host}/api/vnc-proxy?id=${encodeURIComponent(rt.conn.id)}&viewOnly=${rt.state.viewOnly ? 1 : 0}`;
+  const kind = (rt.conn.protocol || 'vnc').toLowerCase();
+  const sshHost = rt.el.querySelector('.ssh-host');
+  if (kind === 'ssh') {
+    rt.canvas.hidden = true;
+    sshHost.hidden = false;
+    const voBtn = rt.el.querySelector('.tile-vo');
+    if (voBtn) voBtn.hidden = true;
+    const url = `${proto}//${location.host}${BASE}/api/ssh-proxy?id=${encodeURIComponent(rt.conn.id)}`;
+    const client = new SshTermClient({
+      url,
+      container: sshHost,
+      onStatus: (s) => { if (rt.client === client) updateTileStatus(rt, s); },
+    });
+    rt.client = client;
+    client.connect();
+    return;
+  }
+  rt.canvas.hidden = false;
+  sshHost.hidden = true;
+  const voBtn = rt.el.querySelector('.tile-vo');
+  if (voBtn) voBtn.hidden = false;
+  const endpoint = kind === 'rdp' ? 'rdp-proxy' : 'vnc-proxy';
+  const url = `${proto}//${location.host}${BASE}/api/${endpoint}?id=${encodeURIComponent(rt.conn.id)}&viewOnly=${rt.state.viewOnly ? 1 : 0}`;
   let client;
   client = new RfbClient({
     url,
@@ -816,6 +897,13 @@ function bindUI() {
   $('#btn-add-connection').addEventListener('click', () => openDialog(null));
   $('#btn-empty-add').addEventListener('click', () => openDialog(null));
   $('#btn-dialog-cancel').addEventListener('click', () => dialogEl.close());
+  field('protocol').addEventListener('change', () => {
+    if (!editingId) field('port').value = DEFAULT_PORTS[field('protocol').value] || 5900;
+    syncDialogFields(Boolean(editingId), editingId ? connections.find((c) => c.id === editingId) : null);
+  });
+  field('authType').addEventListener('change', () => {
+    syncDialogFields(Boolean(editingId), editingId ? connections.find((c) => c.id === editingId) : null);
+  });
   formEl.addEventListener('submit', submitDialog);
   globalVoBtn.addEventListener('click', toggleGlobalViewOnly);
   window.addEventListener('beforeunload', () => {
@@ -842,6 +930,7 @@ async function init() {
   if (wallState.preset !== 'free' && wallState.tiles.length > 0) applyGridPositions();
   updatePresetButtons();
   applyAllTileGeometry();
+  if (new URLSearchParams(location.search).get('add') === '1') openDialog(null);
 }
 
 init();
