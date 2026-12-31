@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>KeyHelm — Live Remote Console</title>
+  <style>
+    :root { --bg:#050a17; --panel:#0f172a; --line:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --accent:#38bdf8; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui,-apple-system,sans-serif; height:100dvh; display:flex; flex-direction:column; overflow:hidden; }
+    header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:8px 12px; background:var(--panel); border-bottom:1px solid var(--line); }
+    .brand { font-weight:700; letter-spacing:.02em; margin-right:6px; }
+    .pill { font-size:12px; padding:2px 8px; border-radius:999px; background:#1e293b; color:var(--muted); border:1px solid var(--line); white-space:nowrap; }
+    .pill.ok { color:#86efac; border-color:#166534; background:#052e16; }
+    .pill.warn { color:#fde68a; border-color:#92400e; background:#451a03; }
+    .pill.err { color:#fca5a5; border-color:#991b1b; background:#450a0a; }
+    .controls { display:flex; gap:6px; flex-wrap:wrap; margin-left:auto; align-items:center; }
+    button, select { background:#1e293b; color:var(--text); border:1px solid #334155; border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; }
+    button:hover { border-color:var(--accent); }
+    button:disabled { opacity:.45; cursor:not-allowed; }
+    button.primary { background:#0369a1; border-color:#0ea5e9; }
+    button.warn { background:#92400e; border-color:#f59e0b; color:#fef3c7; }
+    button.danger { background:#991b1b; border-color:#ef4444; color:#fee2e2; font-weight:700; }
+    .stage-wrap { position:relative; flex:1; min-height:0; display:flex; align-items:center; justify-content:center; padding:6px; background:#020617; }
+    .stage { position:relative; width:100%; height:100%; display:flex; align-items:center; justify-content:center; border:3px solid transparent; border-radius:8px; overflow:hidden; background:#000; transition:border-color .15s; outline:none; }
+    .stage.amber { border-color:var(--warn); box-shadow:0 0 0 2px rgba(245,158,11,.35) inset; }
+    .stage.control { border-color:var(--ok); }
+    video, img#snap { max-width:100%; max-height:100%; width:100%; height:100%; object-fit:contain; user-select:none; background:#000; }
+    img#snap { display:none; }
+    .banner { position:absolute; top:12px; left:50%; transform:translateX(-50%); padding:6px 12px; border-radius:8px; font-size:12px; font-weight:600; background:rgba(15,23,42,.92); border:1px solid var(--line); color:var(--text); pointer-events:none; display:none; z-index:5; max-width:92%; text-align:center; }
+    .banner.show { display:block; }
+    .banner.amber { background:rgba(120,53,15,.94); border-color:var(--warn); color:#fef3c7; }
+    footer { display:flex; gap:10px; flex-wrap:wrap; align-items:center; padding:6px 12px; font-size:12px; color:var(--muted); background:var(--panel); border-top:1px solid var(--line); }
+    #typeBar { display:flex; gap:6px; align-items:center; margin-left:auto; }
+    #typeInput { width:180px; max-width:34vw; background:#0b1220; color:var(--text); border:1px solid #334155; border-radius:6px; padding:4px 8px; font-size:12px; }
+    @media (max-width:720px) {
+      header { padding:6px 8px; gap:5px; }
+      .controls { margin-left:0; width:100%; }
+      button, select { padding:5px 8px; font-size:11px; }
+      #typeBar { margin-left:0; width:100%; }
+      #typeInput { flex:1; max-width:none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="brand">KeyHelm Remote</span>
+    <span id="hostBadge" class="pill">host: -</span>
+    <span id="modeBadge" class="pill">idle</span>
+    <span id="leaseBadge" class="pill">lease: IDLE</span>
+    <span id="takeoverBadge" class="pill">state: AGENT</span>
+    <span id="tccBadge" class="pill">TCC: ?</span>
+    <div class="controls">
+      <select id="hostSelect" aria-label="호스트 선택"></select>
+      <select id="modeSelect" aria-label="전송 모드">
+        <option value="webrtc">WebRTC (H.264 직결)</option>
+        <option value="snapshot">Snapshot 폴백</option>
+      </select>
+      <button id="btnConnect" class="primary">연결</button>
+      <button id="btnLease">제어 임대</button>
+      <button id="btnTakeover" class="warn">인간 인계</button>
+      <button id="btnRelease" disabled>에이전트 복귀</button>
+      <button id="btnPanic" class="danger">에이전트 중지</button>
+    </div>
+  </header>
+
+  <main class="stage-wrap">
+    <div id="stage" class="stage" tabindex="0">
+      <video id="video" autoplay playsinline muted></video>
+      <img id="snap" alt="M1 Snapshot Fallback">
+      <div id="banner" class="banner"></div>
+    </div>
+  </main>
+
+  <footer>
+    <span id="statusText">준비됨 · 영상은 호스트↔브라우저 직결(KeyHelm/EreOn 무경유)</span>
+    <span id="statsText"></span>
+    <form id="typeBar">
+      <input id="typeInput" type="text" placeholder="원격 텍스트 입력 (한글/영문)" autocomplete="off">
+      <button type="submit">전송</button>
+    </form>
+  </footer>
+
+  <script src="/stream.js"></script>
+</body>
+</html>

@@ -13,6 +13,8 @@ import { McpRouter } from './mcp_router.mjs';
 import { handleMcpRequest } from './mcp_api.mjs';
 import { ConnectionStore, LayoutStore, handleVncApiRequest } from './vnc_store.mjs';
 import { createVncProxySession } from './vnc_proxy.mjs';
+import { StreamAdapter } from './stream_adapter.mjs';
+import { handleStreamsRequest } from './streams_api.mjs';
 
 export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs = 10000, dataDir = process.env.KEYHELM_DATA_DIR } = {}) {
   const nodes = new Map();
@@ -75,6 +77,7 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
       }
     },
   });
+  const streamAdapter = new StreamAdapter({ leaseManager });
   const sweepTimer = setInterval(() => leaseManager.sweepExpired(), 1000);
   sweepTimer.unref?.();
 
@@ -157,7 +160,7 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
     }
 
     const pName = new URL(req.url || "/", "http://localhost").pathname;
-    if (req.method === "GET" && (pName === "/" || ["/app.js","/worker.js","/protocol.js","/input_capture.js","/rfb_client.js"].includes(pName))) { const fName = pName === "/" ? "index.html" : pName.slice(1); const ct = fName.endsWith(".html") ? "text/html; charset=utf-8" : "application/javascript; charset=utf-8"; const fp = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../web", fName); res.writeHead(200, { "Content-Type": ct, "Cache-Control": "no-store" }); res.end(fs.readFileSync(fp)); return; }
+    if (req.method === "GET" && (pName === "/" || ["/app.js","/worker.js","/protocol.js","/input_capture.js","/rfb_client.js","/stream","/stream.js"].includes(pName))) { const fName = pName === "/" ? "index.html" : pName === "/stream" ? "stream.html" : pName.slice(1); const ct = fName.endsWith(".html") ? "text/html; charset=utf-8" : "application/javascript; charset=utf-8"; const fp = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../web", fName); res.writeHead(200, { "Content-Type": ct, "Cache-Control": "no-store" }); res.end(fs.readFileSync(fp)); return; }
     if (await handleVncApiRequest({ req, res, url, connections, layouts })) return;
     if (req.method === 'GET' && url.pathname === '/api/leases') {
       return sendJson(res, 200, { ok: true, leases: leaseManager.listLeases() });
@@ -211,6 +214,7 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
       }
       return sendJson(res, 200, { ok: true, ts: Date.now(), rooms, leases: leaseManager.listLeases() });
     }
+    if (await handleStreamsRequest({ req, res, url, streamAdapter })) return;
     if (await handleBridgesRequest({ req, res, url, nodes, adapters })) return;
     if (await handleAdaptersRequest({ req, res, url, nodes, adapters })) return;
     if (await handleMcpRequest({ req, res, url, router: mcpRouter })) return;
@@ -360,6 +364,7 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
     adapters,
     failsafe,
     mcpRouter,
+    streamAdapter,
     connections,
     layouts,
     vncSessions,
