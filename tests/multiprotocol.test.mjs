@@ -109,6 +109,11 @@ test('broker serves /console, /ssh_term.js, and /api/connections/:id/rdp-file wi
     assert.match(rootHtml, /wall\.is-tiled/);
     assert.equal(rootHtml.includes('maximum-scale=1'), false);
     assert.match(rootHtml, /pinch-zoom/);
+    assert.match(rootHtml, /id="mobile-dock"/);
+    assert.match(rootHtml, /id="mobile-sheet"/);
+    assert.match(rootHtml, /id="mdock-zoom"/);
+    assert.match(tileJs, /cycleZoom/);
+    assert.match(streamJs, /cycleZoom/);
     assert.match(rootHtml, /id="chat-drawer"/);
     assert.match(rootHtml, /id="mobile-tabs"/);
 

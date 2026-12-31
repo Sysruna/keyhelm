@@ -23,7 +23,7 @@ function isMacHost(host) {
 }
 
 export class AgentStreamClient {
-  constructor({ base = '', host, container, viewOnly = true, rotation = 0, onStatus = () => {}, onEvent = () => {} }) {
+  constructor({ base = '', host, container, viewOnly = true, rotation = 0, onStatus = () => {}, onEvent = () => {}, onZoomChange = () => {} }) {
     this.base = String(base || '').replace(/\/+$/, '');
     this.host = host;
     this.nodeId = host.nodeId;
@@ -32,6 +32,10 @@ export class AgentStreamClient {
     this.rotation = ((Number(rotation) || 0) % 360 + 360) % 360;
     this.onStatus = onStatus;
     this.onEvent = onEvent;
+    this.onZoomChange = onZoomChange;
+    this.zoom = 1;
+    this.panX = 0;
+    this.panY = 0;
     this.actorId = `tile-${this.nodeId}-${Math.random().toString(36).slice(2, 7)}`;
 
     this.ticket = null;
@@ -150,21 +154,52 @@ export class AgentStreamClient {
     this._placeVirtualCursor();
   }
 
+  _clampPan() {
+    const bw = this.root.clientWidth || 1;
+    const bh = this.root.clientHeight || 1;
+    if (this.zoom <= 1.01) { this.panX = 0; this.panY = 0; return; }
+    const maxX = Math.max(0, (bw * (this.zoom - 1)) / 2);
+    const maxY = Math.max(0, (bh * (this.zoom - 1)) / 2);
+    this.panX = Math.max(-maxX, Math.min(maxX, this.panX));
+    this.panY = Math.max(-maxY, Math.min(maxY, this.panY));
+  }
+
+  getZoom() { return this.zoom; }
+
+  setZoom(nextZoom, panX, panY) {
+    const z = Math.max(1, Math.min(4, Number(nextZoom) || 1));
+    this.zoom = z < 1.03 ? 1 : z;
+    if (typeof panX === 'number') this.panX = panX;
+    if (typeof panY === 'number') this.panY = panY;
+    this._clampPan();
+    this._applyRotationTransform();
+    this._placeVirtualCursor();
+    this.onZoomChange(this.zoom);
+  }
+
+  cycleZoom() {
+    const next = this.zoom < 1.5 ? 2 : (this.zoom < 2.5 ? 3 : 1);
+    this.setZoom(next, 0, 0);
+    return this.zoom;
+  }
+
   _applyRotationTransform() {
     const bw = this.root.clientWidth || 1;
     const bh = this.root.clientHeight || 1;
+    this._clampPan();
+    const t = `translate(calc(-50% + ${this.panX.toFixed(1)}px), calc(-50% + ${this.panY.toFixed(1)}px)) scale(${this.zoom.toFixed(3)})`;
     if (this.rotation === 90 || this.rotation === 270) {
       this.mediaWrap.style.width = `${bh}px`;
       this.mediaWrap.style.height = `${bw}px`;
-      this.mediaWrap.style.transform = `translate(-50%, -50%) rotate(${this.rotation}deg)`;
+      this.mediaWrap.style.transform = `${t} rotate(${this.rotation}deg)`;
     } else if (this.rotation === 180) {
       this.mediaWrap.style.width = '100%';
       this.mediaWrap.style.height = '100%';
-      this.mediaWrap.style.transform = 'translate(-50%, -50%) rotate(180deg)';
+      this.mediaWrap.style.transform = `${t} rotate(180deg)`;
     } else {
       this.mediaWrap.style.width = '100%';
       this.mediaWrap.style.height = '100%';
-      this.mediaWrap.style.transform = 'translate(-50%, -50%)';
+      this.mediaWrap.style.transform = t;
     }
   }
 
@@ -409,8 +444,8 @@ export class AgentStreamClient {
     const bw = this.root.clientWidth || 1;
     const bh = this.root.clientHeight || 1;
     const rr = this.root.getBoundingClientRect();
-    let cx = ev.clientX - rr.left - bw / 2;
-    let cy = ev.clientY - rr.top - bh / 2;
+    const cx = (ev.clientX - rr.left - bw / 2 - this.panX) / Math.max(0.01, this.zoom);
+    const cy = (ev.clientY - rr.top - bh / 2 - this.panY) / Math.max(0.01, this.zoom);
     // Inverse-rotate pointer into mediaWrap local coordinates
     let ux, uy, wrapW, wrapH;
     if (this.rotation === 90) {
@@ -463,8 +498,8 @@ export class AgentStreamClient {
     else { dx = ux; dy = uy; }
     this.vCursor.style.display = 'block';
     this.vCursor.classList.toggle('drag', this.dragLock);
-    this.vCursor.style.left = `${bw / 2 + dx}px`;
-    this.vCursor.style.top = `${bh / 2 + dy}px`;
+    this.vCursor.style.left = `${bw / 2 + this.panX + dx * this.zoom}px`;
+    this.vCursor.style.top = `${bh / 2 + this.panY + dy * this.zoom}px`;
   }
 
   setNativeKeyboard(enabled) {
@@ -592,16 +627,41 @@ export class AgentStreamClient {
     });
     this.ime.addEventListener('contextmenu', (ev) => { if (this.controlling) ev.preventDefault(); });
     this.ime.addEventListener('wheel', (ev) => {
+      if (ev.ctrlKey || ev.metaKey) {
+        ev.preventDefault();
+        const factor = ev.deltaY < 0 ? 1.2 : 1 / 1.2;
+        this.setZoom(this.zoom * factor);
+        return;
+      }
       if (!this.controlling) return;
       ev.preventDefault();
       this.sendInput({ cmd: 'wheel', dx: -Math.round(ev.deltaX), dy: -Math.round(ev.deltaY) });
     }, { passive: false });
 
-    // Touch trackpad gestures
+    // Touch trackpad + in-app pinch-to-zoom/pan (works in BOTH view-only and control mode)
     this.ime.addEventListener('touchstart', (ev) => {
+      const t0 = ev.touches[0];
+      if (ev.touches.length === 2) {
+        const t1 = ev.touches[1];
+        const mx = (t0.clientX + t1.clientX) / 2;
+        const my = (t0.clientY + t1.clientY) / 2;
+        const dist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+        if (this.touchState?.lpTimer) clearTimeout(this.touchState.lpTimer);
+        if (this.controlling && this.inputMode === 'touch') ev.preventDefault();
+        this.touchState = {
+          count: 2, sx: mx, sy: my, lx: mx, ly: my,
+          startDist: dist, startZoom: this.zoom, startPanX: this.panX, startPanY: this.panY,
+          pinching: this.zoom > 1.02, moved: false, longPressed: false, lpTimer: null, startAt: Date.now(),
+        };
+        return;
+      }
+      if (!this.controlling && this.zoom > 1.02 && ev.touches.length === 1) {
+        ev.preventDefault();
+        this.touchState = { count: 1, panning: true, sx: t0.clientX, sy: t0.clientY, startPanX: this.panX, startPanY: this.panY, moved: true, lpTimer: null, startAt: Date.now() };
+        return;
+      }
       if (this.inputMode !== 'touch' || !this.controlling) return;
       ev.preventDefault();
-      const t0 = ev.touches[0];
       if (ev.touches.length === 1) {
         const lpTimer = setTimeout(() => {
           if (this.touchState && !this.touchState.moved && this.touchState.count === 1) {
@@ -611,18 +671,45 @@ export class AgentStreamClient {
           }
         }, 500);
         this.touchState = { count: 1, sx: t0.clientX, sy: t0.clientY, lx: t0.clientX, ly: t0.clientY, moved: false, longPressed: false, lpTimer, startAt: Date.now() };
-      } else if (ev.touches.length === 2) {
-        if (this.touchState?.lpTimer) clearTimeout(this.touchState.lpTimer);
-        const t1 = ev.touches[1];
-        const mx = (t0.clientX + t1.clientX) / 2;
-        const my = (t0.clientY + t1.clientY) / 2;
-        this.touchState = { count: 2, sx: mx, sy: my, lx: mx, ly: my, moved: false, longPressed: false, lpTimer: null, startAt: Date.now() };
       }
     }, { passive: false });
     this.ime.addEventListener('touchmove', (ev) => {
-      if (this.inputMode !== 'touch' || !this.controlling || !this.touchState) return;
-      ev.preventDefault();
+      if (!this.touchState) return;
       const now = performance.now();
+      if (ev.touches.length === 2 && this.touchState.startDist) {
+        const t0 = ev.touches[0], t1 = ev.touches[1];
+        const mx = (t0.clientX + t1.clientX) / 2, my = (t0.clientY + t1.clientY) / 2;
+        const dist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+        if (!this.touchState.pinching && Math.abs(dist - this.touchState.startDist) > 10) {
+          this.touchState.pinching = true;
+        }
+        if (this.touchState.pinching) {
+          ev.preventDefault();
+          this.touchState.moved = true;
+          const nextZ = this.touchState.startZoom * (dist / this.touchState.startDist);
+          this.setZoom(nextZ, this.touchState.startPanX + (mx - this.touchState.sx), this.touchState.startPanY + (my - this.touchState.sy));
+          return;
+        }
+        if (this.inputMode === 'touch' && this.controlling) {
+          ev.preventDefault();
+          const dx = mx - this.touchState.lx, dy = my - this.touchState.ly;
+          if (Math.hypot(mx - this.touchState.sx, my - this.touchState.sy) > 8) this.touchState.moved = true;
+          this.touchState.lx = mx; this.touchState.ly = my;
+          if (now - this.lastMove >= 35) {
+            this.lastMove = now;
+            this.sendInput({ cmd: 'wheel', dx: Math.round(dx * 2), dy: Math.round(dy * 2) });
+          }
+        }
+        return;
+      }
+      if (this.touchState.panning && ev.touches.length === 1) {
+        ev.preventDefault();
+        const t0 = ev.touches[0];
+        this.setZoom(this.zoom, this.touchState.startPanX + (t0.clientX - this.touchState.sx), this.touchState.startPanY + (t0.clientY - this.touchState.sy));
+        return;
+      }
+      if (this.inputMode !== 'touch' || !this.controlling) return;
+      ev.preventDefault();
       if (this.touchState.count === 1 && ev.touches.length === 1) {
         const t0 = ev.touches[0];
         const dx = t0.clientX - this.touchState.lx;
@@ -633,37 +720,29 @@ export class AgentStreamClient {
         }
         this.touchState.lx = t0.clientX; this.touchState.ly = t0.clientY;
         const rect = this.root.getBoundingClientRect();
-        this.vCur.x = Math.max(0, Math.min(1, this.vCur.x + (dx * 1.35) / Math.max(1, rect.width)));
-        this.vCur.y = Math.max(0, Math.min(1, this.vCur.y + (dy * 1.35) / Math.max(1, rect.height)));
+        this.vCur.x = Math.max(0, Math.min(1, this.vCur.x + (dx * 1.35) / Math.max(1, rect.width * this.zoom)));
+        this.vCur.y = Math.max(0, Math.min(1, this.vCur.y + (dy * 1.35) / Math.max(1, rect.height * this.zoom)));
         this._placeVirtualCursor();
         if (now - this.lastMove >= 22) {
           this.lastMove = now;
           this.sendInput({ cmd: 'move', x: this.vCur.x, y: this.vCur.y });
         }
-      } else if (ev.touches.length === 2) {
-        const t0 = ev.touches[0], t1 = ev.touches[1];
-        const mx = (t0.clientX + t1.clientX) / 2, my = (t0.clientY + t1.clientY) / 2;
-        const dx = mx - this.touchState.lx, dy = my - this.touchState.ly;
-        if (Math.hypot(mx - this.touchState.sx, my - this.touchState.sy) > 8) this.touchState.moved = true;
-        this.touchState.lx = mx; this.touchState.ly = my;
-        if (now - this.lastMove >= 35) {
-          this.lastMove = now;
-          this.sendInput({ cmd: 'wheel', dx: Math.round(dx * 2), dy: Math.round(dy * 2) });
-        }
       }
     }, { passive: false });
     this.ime.addEventListener('touchend', (ev) => {
-      if (this.inputMode !== 'touch' || !this.controlling || !this.touchState) return;
-      ev.preventDefault();
+      if (!this.touchState) return;
       if (this.touchState.lpTimer) clearTimeout(this.touchState.lpTimer);
-      if (!this.touchState.moved && !this.touchState.longPressed) {
-        if (this.touchState.count === 2) {
-          this.sendInput({ cmd: 'click', x: this.vCur.x, y: this.vCur.y, button: 'right', clicks: 1 });
-        } else if (Date.now() - this.touchState.startAt < 380) {
-          const now = Date.now();
-          const isDbl = now - this.lastTapAt < 320;
-          this.lastTapAt = now;
-          this.sendInput({ cmd: 'click', x: this.vCur.x, y: this.vCur.y, button: 'left', clicks: isDbl ? 2 : 1 });
+      if (this.inputMode === 'touch' && this.controlling && !this.touchState.pinching && !this.touchState.panning) {
+        ev.preventDefault();
+        if (!this.touchState.moved && !this.touchState.longPressed) {
+          if (this.touchState.count === 2) {
+            this.sendInput({ cmd: 'click', x: this.vCur.x, y: this.vCur.y, button: 'right', clicks: 1 });
+          } else if (Date.now() - this.touchState.startAt < 380) {
+            const now = Date.now();
+            const isDbl = now - this.lastTapAt < 320;
+            this.lastTapAt = now;
+            this.sendInput({ cmd: 'click', x: this.vCur.x, y: this.vCur.y, button: 'left', clicks: isDbl ? 2 : 1 });
+          }
         }
       }
       if (ev.touches.length === 0) this.touchState = null;

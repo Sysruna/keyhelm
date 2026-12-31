@@ -82,6 +82,7 @@ export function initVkbdAndChat(bridge) {
   function setVkbdOpen(open) {
     if (!vkbd) return;
     vkbd.hidden = !open;
+    document.body.classList.toggle('vkbd-open', open);
     btnVkbd?.classList.toggle('active', open);
     if (open) refreshTargetLabel();
   }

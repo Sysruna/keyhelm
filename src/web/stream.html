@@ -63,13 +63,25 @@
     .quick-keys button { padding:3px 7px; font-size:11px; }
     #typeBar { display:flex; gap:4px; align-items:center; margin-left:auto; }
     #typeInput { width:170px; max-width:34vw; background:var(--panel2); color:var(--text); border:1px solid #334155; border-radius:6px; padding:3px 7px; font-size:12px; }
+    .m-only { display:none; }
+    .m-dock { display:none; flex:0 0 auto; align-items:center; justify-content:space-around; gap:3px; padding:4px 5px calc(4px + env(safe-area-inset-bottom, 0px)); background:#0b1220; border-top:1px solid #334155; }
+    .m-dock button { flex:1 1 0; padding:6px 2px; font-size:11px; border-radius:8px; }
+    .m-menu-bd { position:fixed; inset:0; background:rgba(2,6,23,.62); z-index:40; }
+    .m-menu { position:fixed; left:0; right:0; bottom:0; z-index:41; background:#0b1220; border-top:1px solid #334155; border-radius:14px 14px 0 0; padding:10px 12px calc(12px + env(safe-area-inset-bottom, 0px)); display:flex; flex-wrap:wrap; gap:6px; max-height:70dvh; overflow-y:auto; }
     @media (max-width:760px) {
-      header { padding:4px 6px; gap:4px; }
-      .controls { margin-left:0; width:100%; }
-      button, select { padding:4px 7px; font-size:11px; }
-      #typeBar { margin-left:0; width:100%; }
-      #typeInput { flex:1; max-width:none; }
+      header { padding:4px 6px; gap:4px; flex-wrap:nowrap; overflow:hidden; }
+      header .pill:not(#hostBadge):not(#modeBadge) { display:none; }
+      .controls { display:none; }
+      .m-only { display:inline-flex; align-items:center; justify-content:center; margin-left:auto; }
+      .m-dock { display:flex; }
+      footer { display:none; }
+      #btnZoom { display:none; }
+      button, select { padding:5px 8px; font-size:12px; }
       input, select, textarea { font-size:16px !important; }
+      .m-menu.open .controls { display:flex !important; width:100%; margin:0; flex-wrap:wrap; }
+      .m-menu.open footer { display:flex !important; width:100%; padding:4px 0; border-top:1px solid var(--line); }
+      .m-menu.open #typeBar { width:100%; margin:0; }
+      .m-menu.open #typeInput { flex:1; max-width:none; }
     }
     body.embed header { padding:4px 6px; gap:4px; background:#0b1220; }
     body.embed .hide-embed { display:none !important; }
@@ -93,6 +105,7 @@
       <button id="btnMulti" class="hide-embed" title="모든 호스트 동시 시청">멀티뷰</button>
       <button id="btnInputMode" title="마우스/터치 입력 모드 전환">🖱️ 마우스</button>
       <button id="btnOsKbd" title="모바일 OS 키보드 수동 열기/닫기">⌨️↑ OS키보드</button>
+      <button id="btnZoom" title="화면 확대/축소 (1×→2×→3×)">🔍 1×</button>
       <select id="hostSelect" class="hide-embed" aria-label="호스트 선택"></select>
       <select id="modeSelect" aria-label="전송 모드">
         <option value="auto">자동 (LAN WebRTC / 외부 릴레이)</option>
@@ -108,6 +121,7 @@
       <button id="btnFullscreen">전체화면</button>
       <button id="btnAgentDoc">에이전트 API</button>
     </div>
+    <button id="btnMobileMore" class="m-only" title="메뉴 열기">⋮</button>
   </header>
 
   <main class="workspace">
@@ -155,6 +169,16 @@
       <button type="submit">전송</button>
     </form>
   </footer>
+
+  <nav id="mStreamDock" class="m-dock" aria-label="모바일 제어 바">
+    <button type="button" id="mDockCtrl">👁️ 제어</button>
+    <button type="button" id="mDockOsKbd">⌨️↑ OS</button>
+    <button type="button" id="mDockZoom">🔍 1×</button>
+    <button type="button" id="mDockTouch">👆 터치</button>
+    <button type="button" id="mDockMore">⋮ 메뉴</button>
+  </nav>
+  <div id="mMenuBd" class="m-menu-bd" hidden></div>
+  <section id="mMenu" class="m-menu" hidden aria-label="모바일 메뉴"></section>
 
   <script src="./stream.js"></script>
 </body>

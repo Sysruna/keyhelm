@@ -54,6 +54,40 @@
   let renewTimer = null;
   let isComposing = false;
   let lastMove = 0;
+  let zoom = 1;
+  let panX = 0;
+  let panY = 0;
+  const btnZoom = el('btnZoom');
+  const mDockZoom = el('mDockZoom');
+  const clampPan = () => {
+    const bw = stage.clientWidth || 1;
+    const bh = stage.clientHeight || 1;
+    if (zoom <= 1.01) { panX = 0; panY = 0; return; }
+    const mx = Math.max(0, (bw * (zoom - 1)) / 2);
+    const my = Math.max(0, (bh * (zoom - 1)) / 2);
+    panX = Math.max(-mx, Math.min(mx, panX));
+    panY = Math.max(-my, Math.min(my, panY));
+  };
+  const applyZoomTransform = () => {
+    clampPan();
+    const tr = zoom <= 1.01 ? '' : `translate(${panX.toFixed(1)}px, ${panY.toFixed(1)}px) scale(${zoom.toFixed(3)})`;
+    video.style.transform = tr;
+    snap.style.transform = tr;
+    const lbl = `🔍 ${zoom > 1.02 ? `${zoom.toFixed(1)}×` : '1×'}`;
+    if (btnZoom) { btnZoom.textContent = lbl; btnZoom.classList.toggle('active', zoom > 1.02); }
+    if (mDockZoom) { mDockZoom.textContent = lbl; mDockZoom.classList.toggle('active', zoom > 1.02); }
+    placeVirtualCursor();
+  };
+  const setZoom = (nz, px, py) => {
+    const z = Math.max(1, Math.min(4, Number(nz) || 1));
+    zoom = z < 1.03 ? 1 : z;
+    if (typeof px === 'number') panX = px;
+    if (typeof py === 'number') panY = py;
+    applyZoomTransform();
+  };
+  const cycleZoom = () => setZoom(zoom < 1.5 ? 2 : (zoom < 2.5 ? 3 : 1), 0, 0);
+  if (btnZoom) btnZoom.onclick = cycleZoom;
+  if (mDockZoom) mDockZoom.onclick = cycleZoom;
   let activeTransport = 'idle';
   const isCoarse = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
   if (isCoarse && imeSink) imeSink.setAttribute('inputmode', 'none');
@@ -553,11 +587,29 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
     sendInput({ cmd: 'click', x: p.x, y: p.y, button: 'left', clicks: 2 });
   });
 
-  // Trackpad-style touch gestures (1-finger move/tap/double-tap/long-press right-click, 2-finger scroll/tap)
+  // Trackpad touch gestures + in-app pinch-to-zoom/pan (works in BOTH view-only and control mode)
   imeSink.addEventListener('touchstart', (ev) => {
+    const t0 = ev.touches[0];
+    if (ev.touches.length === 2) {
+      if (touchState?.lpTimer) clearTimeout(touchState.lpTimer);
+      const t1 = ev.touches[1];
+      const mx = (t0.clientX + t1.clientX) / 2, my = (t0.clientY + t1.clientY) / 2;
+      const dist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+      if (inputMode === 'touch' && controlling) ev.preventDefault();
+      touchState = {
+        count: 2, sx: mx, sy: my, lx: mx, ly: my,
+        startDist: dist, startZoom: zoom, startPanX: panX, startPanY: panY,
+        pinching: zoom > 1.02, moved: false, longPressed: false, lpTimer: null, startAt: Date.now(),
+      };
+      return;
+    }
+    if (!controlling && zoom > 1.02 && ev.touches.length === 1) {
+      ev.preventDefault();
+      touchState = { count: 1, panning: true, sx: t0.clientX, sy: t0.clientY, startPanX: panX, startPanY: panY, moved: true, lpTimer: null, startAt: Date.now() };
+      return;
+    }
     if (inputMode !== 'touch' || !controlling) return;
     ev.preventDefault();
-    const t0 = ev.touches[0];
     if (ev.touches.length === 1) {
       const lpTimer = setTimeout(() => {
         if (touchState && !touchState.moved && touchState.count === 1) {
@@ -567,18 +619,43 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
         }
       }, 500);
       touchState = { count: 1, sx: t0.clientX, sy: t0.clientY, lx: t0.clientX, ly: t0.clientY, moved: false, longPressed: false, lpTimer, startAt: Date.now() };
-    } else if (ev.touches.length === 2) {
-      if (touchState?.lpTimer) clearTimeout(touchState.lpTimer);
-      const t1 = ev.touches[1];
-      const mx = (t0.clientX + t1.clientX) / 2, my = (t0.clientY + t1.clientY) / 2;
-      touchState = { count: 2, sx: mx, sy: my, lx: mx, ly: my, moved: false, longPressed: false, lpTimer: null, startAt: Date.now() };
     }
   }, { passive: false });
 
   imeSink.addEventListener('touchmove', (ev) => {
-    if (inputMode !== 'touch' || !controlling || !touchState) return;
-    ev.preventDefault();
+    if (!touchState) return;
     const now = performance.now();
+    if (ev.touches.length === 2 && touchState.startDist) {
+      const t0 = ev.touches[0], t1 = ev.touches[1];
+      const mx = (t0.clientX + t1.clientX) / 2, my = (t0.clientY + t1.clientY) / 2;
+      const dist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+      if (!touchState.pinching && Math.abs(dist - touchState.startDist) > 10) touchState.pinching = true;
+      if (touchState.pinching) {
+        ev.preventDefault();
+        touchState.moved = true;
+        setZoom(touchState.startZoom * (dist / touchState.startDist), touchState.startPanX + (mx - touchState.sx), touchState.startPanY + (my - touchState.sy));
+        return;
+      }
+      if (inputMode === 'touch' && controlling) {
+        ev.preventDefault();
+        const dx = mx - touchState.lx, dy = my - touchState.ly;
+        if (Math.hypot(mx - touchState.sx, my - touchState.sy) > 8) touchState.moved = true;
+        touchState.lx = mx; touchState.ly = my;
+        if (now - lastMove >= 35) {
+          lastMove = now;
+          sendInput({ cmd: 'wheel', dx: Math.round(dx * 2), dy: Math.round(dy * 2) });
+        }
+      }
+      return;
+    }
+    if (touchState.panning && ev.touches.length === 1) {
+      ev.preventDefault();
+      const t0 = ev.touches[0];
+      setZoom(zoom, touchState.startPanX + (t0.clientX - touchState.sx), touchState.startPanY + (t0.clientY - touchState.sy));
+      return;
+    }
+    if (inputMode !== 'touch' || !controlling) return;
+    ev.preventDefault();
     if (touchState.count === 1 && ev.touches.length === 1) {
       const t0 = ev.touches[0];
       const dx = t0.clientX - touchState.lx, dy = t0.clientY - touchState.ly;
@@ -589,51 +666,80 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
       touchState.lx = t0.clientX; touchState.ly = t0.clientY;
       const sens = 1.35;
       const rect = stage.getBoundingClientRect();
-      vCur.x = Math.max(0, Math.min(1, vCur.x + (dx * sens) / Math.max(1, rect.width)));
-      vCur.y = Math.max(0, Math.min(1, vCur.y + (dy * sens) / Math.max(1, rect.height)));
+      vCur.x = Math.max(0, Math.min(1, vCur.x + (dx * sens) / Math.max(1, rect.width * zoom)));
+      vCur.y = Math.max(0, Math.min(1, vCur.y + (dy * sens) / Math.max(1, rect.height * zoom)));
       placeVirtualCursor();
       if (now - lastMove >= 22) {
         lastMove = now;
         sendInput({ cmd: 'move', x: vCur.x, y: vCur.y });
       }
-    } else if (ev.touches.length === 2) {
-      const t0 = ev.touches[0], t1 = ev.touches[1];
-      const mx = (t0.clientX + t1.clientX) / 2, my = (t0.clientY + t1.clientY) / 2;
-      const dx = mx - touchState.lx, dy = my - touchState.ly;
-      if (Math.hypot(mx - touchState.sx, my - touchState.sy) > 8) touchState.moved = true;
-      touchState.lx = mx; touchState.ly = my;
-      if (now - lastMove >= 35) {
-        lastMove = now;
-        sendInput({ cmd: 'wheel', dx: Math.round(dx * 2), dy: Math.round(dy * 2) });
-      }
     }
   }, { passive: false });
 
   imeSink.addEventListener('touchend', (ev) => {
-    if (inputMode !== 'touch' || !controlling || !touchState) return;
-    ev.preventDefault();
+    if (!touchState) return;
     if (touchState.lpTimer) clearTimeout(touchState.lpTimer);
-    if (!touchState.moved && !touchState.longPressed) {
-      if (touchState.count === 2) {
-        sendInput({ cmd: 'click', x: vCur.x, y: vCur.y, button: 'right', clicks: 1 });
-      } else if (Date.now() - touchState.startAt < 380) {
-        const now = Date.now();
-        const isDbl = now - lastTapAt < 320;
-        lastTapAt = now;
-        sendInput({ cmd: 'click', x: vCur.x, y: vCur.y, button: 'left', clicks: isDbl ? 2 : 1 });
+    if (inputMode === 'touch' && controlling && !touchState.pinching && !touchState.panning) {
+      ev.preventDefault();
+      if (!touchState.moved && !touchState.longPressed) {
+        if (touchState.count === 2) {
+          sendInput({ cmd: 'click', x: vCur.x, y: vCur.y, button: 'right', clicks: 1 });
+        } else if (Date.now() - touchState.startAt < 380) {
+          const now = Date.now();
+          const isDbl = now - lastTapAt < 320;
+          lastTapAt = now;
+          sendInput({ cmd: 'click', x: vCur.x, y: vCur.y, button: 'left', clicks: isDbl ? 2 : 1 });
+        }
       }
     }
     if (ev.touches.length === 0) touchState = null;
   }, { passive: false });
 
   applyInputMode();
-  window.addEventListener('resize', placeVirtualCursor);
+  window.addEventListener('resize', () => { applyZoomTransform(); placeVirtualCursor(); });
   imeSink.addEventListener('contextmenu', (ev) => { if (controlling) ev.preventDefault(); });
   imeSink.addEventListener('wheel', (ev) => {
+    if (ev.ctrlKey || ev.metaKey) {
+      ev.preventDefault();
+      setZoom(zoom * (ev.deltaY < 0 ? 1.2 : 1 / 1.2));
+      return;
+    }
     if (!controlling) return;
     ev.preventDefault();
     sendInput({ cmd: 'wheel', dx: -Math.round(ev.deltaX), dy: -Math.round(ev.deltaY) });
   }, { passive: false });
+
+  // Mobile ⋮ menu sheet & thumb bar wiring
+  const mMenu = el('mMenu');
+  const mMenuBd = el('mMenuBd');
+  const headerControls = document.querySelector('header .controls');
+  const footerEl = document.querySelector('footer');
+  const headerEl = document.querySelector('header');
+  const setMMenuOpen = (open) => {
+    if (!mMenu || !mMenuBd) return;
+    if (open) {
+      if (headerControls) mMenu.appendChild(headerControls);
+      if (footerEl) mMenu.appendChild(footerEl);
+      mMenu.classList.add('open');
+      mMenu.hidden = false;
+      mMenuBd.hidden = false;
+    } else {
+      mMenu.classList.remove('open');
+      mMenu.hidden = true;
+      mMenuBd.hidden = true;
+      if (headerControls && headerEl) headerEl.insertBefore(headerControls, el('btnMobileMore'));
+      if (footerEl) document.body.insertBefore(footerEl, mMenuBd);
+    }
+  };
+  el('btnMobileMore')?.addEventListener('click', () => setMMenuOpen(Boolean(mMenu?.hidden)));
+  el('mDockMore')?.addEventListener('click', () => setMMenuOpen(Boolean(mMenu?.hidden)));
+  mMenuBd?.addEventListener('click', () => setMMenuOpen(false));
+  el('mDockCtrl')?.addEventListener('click', () => {
+    if (controlling) btnRelease?.click();
+    else btnLease?.click();
+  });
+  el('mDockOsKbd')?.addEventListener('click', () => el('btnOsKbd')?.click());
+  el('mDockTouch')?.addEventListener('click', () => btnInputMode?.click());
 
   // --- Direct Korean / CJK IME Composition Capture ---
   imeSink.addEventListener('compositionstart', () => { isComposing = true; });

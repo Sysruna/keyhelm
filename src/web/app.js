@@ -645,6 +645,21 @@ function updatePresetButtons() {
   });
 }
 
+function tightFitInCell(t, cx, cy, cw, ch, wallW, wallH, barH) {
+  const asp = Math.max(0.2, Math.min(5, getEffectiveAspect(t)));
+  const cellW = cw * wallW;
+  const cellH = ch * wallH;
+  const availH = Math.max(40, cellH - barH);
+  const drawW = Math.min(cellW, availH * asp);
+  const drawH = drawW / asp;
+  const tw = drawW;
+  const th = drawH + barH;
+  t.x = Math.max(0, Math.min(1, cx + (cellW - tw) / (2 * Math.max(1, wallW))));
+  t.y = Math.max(0, Math.min(1, cy + (cellH - th) / (2 * Math.max(1, wallH))));
+  t.w = Math.max(0.05, Math.min(1 - t.x, tw / Math.max(1, wallW)));
+  t.h = Math.max(0.05, Math.min(1 - t.y, th / Math.max(1, wallH)));
+}
+
 function applyGridPositions() {
   const n = wallState.tiles.length;
   if (!n) return;
@@ -652,10 +667,12 @@ function applyGridPositions() {
     applySmartAutoLayout();
     return;
   }
+  const wallW = wallEl.clientWidth || window.innerWidth || 1280;
+  const wallH = wallEl.clientHeight || window.innerHeight || 720;
   if (wallState.preset === 'cols') {
     const cw = 1 / n;
     wallState.tiles.forEach((t, i) => {
-      t.x = i * cw; t.y = 0; t.w = cw; t.h = 1;
+      tightFitInCell(t, i * cw, 0, cw, 1, wallW, wallH, EFF_BAR_H);
     });
     return;
   }
@@ -664,30 +681,97 @@ function applyGridPositions() {
   const cw = 1 / cols;
   const ch = 1 / rows;
   wallState.tiles.forEach((t, i) => {
-    t.x = (i % cols) * cw;
-    t.y = Math.floor(i / cols) * ch;
-    t.w = cw;
-    t.h = ch;
+    tightFitInCell(t, (i % cols) * cw, Math.floor(i / cols) * ch, cw, ch, wallW, wallH, EFF_BAR_H);
   });
+}
+
+function clampTilePan(rt) {
+  const body = rt.el.querySelector('.tile-body');
+  const bw = body?.clientWidth || rt.el.clientWidth || 1;
+  const bh = body?.clientHeight || (rt.el.clientHeight - BAR_H) || 1;
+  if ((rt.zoom || 1) <= 1.01) { rt.panX = 0; rt.panY = 0; return { bw, bh }; }
+  const maxX = Math.max(0, (bw * (rt.zoom - 1)) / 2);
+  const maxY = Math.max(0, (bh * (rt.zoom - 1)) / 2);
+  rt.panX = Math.max(-maxX, Math.min(maxX, rt.panX || 0));
+  rt.panY = Math.max(-maxY, Math.min(maxY, rt.panY || 0));
+  return { bw, bh };
+}
+
+function setTileZoom(rt, nextZoom, panX, panY) {
+  if (!rt) return 1;
+  if (rt.kind === 'agent') {
+    rt.client?.setZoom?.(nextZoom, panX, panY);
+    syncMobileDock();
+    return rt.client?.getZoom?.() || 1;
+  }
+  if (rt.kind === 'ssh') return 1;
+  const z = Math.max(1, Math.min(4, Number(nextZoom) || 1));
+  rt.zoom = z < 1.03 ? 1 : z;
+  if (typeof panX === 'number') rt.panX = panX;
+  if (typeof panY === 'number') rt.panY = panY;
+  clampTilePan(rt);
+  applyCanvasRotation(rt);
+  rt.placeRfbCursor?.();
+  syncMobileDock();
+  return rt.zoom;
+}
+
+function cycleTileZoom(rt) {
+  if (!rt) return 1;
+  if (rt.kind === 'agent') {
+    const z = rt.client?.cycleZoom?.() || 1;
+    syncMobileDock();
+    return z;
+  }
+  if (rt.kind === 'ssh') return 1;
+  const cur = rt.zoom || 1;
+  return setTileZoom(rt, cur < 1.5 ? 2 : (cur < 2.5 ? 3 : 1), 0, 0);
 }
 
 function applyCanvasRotation(rt) {
   const rot = Number(rt.state.rotation) || 0;
-  const body = rt.el.querySelector('.tile-body');
-  const bw = body?.clientWidth || rt.el.clientWidth || 1;
-  const bh = body?.clientHeight || (rt.el.clientHeight - BAR_H) || 1;
+  const { bw, bh } = clampTilePan(rt);
+  const z = rt.zoom || 1;
+  const px = rt.panX || 0;
+  const py = rt.panY || 0;
+  const tr = `translate(calc(-50% + ${px.toFixed(1)}px), calc(-50% + ${py.toFixed(1)}px)) scale(${z.toFixed(3)})`;
   if (rot === 90 || rot === 270) {
     rt.canvas.style.width = `${bh}px`;
     rt.canvas.style.height = `${bw}px`;
-    rt.canvas.style.transform = `translate(-50%, -50%) rotate(${rot}deg)`;
+    rt.canvas.style.transform = `${tr} rotate(${rot}deg)`;
   } else if (rot === 180) {
     rt.canvas.style.width = '100%';
     rt.canvas.style.height = '100%';
-    rt.canvas.style.transform = 'translate(-50%, -50%) rotate(180deg)';
+    rt.canvas.style.transform = `${tr} rotate(180deg)`;
   } else {
     rt.canvas.style.width = '100%';
     rt.canvas.style.height = '100%';
-    rt.canvas.style.transform = 'translate(-50%, -50%)';
+    rt.canvas.style.transform = tr;
+  }
+}
+
+function syncMobileDock() {
+  const rt = (activeTileId ? tiles.get(activeTileId) : null) || tiles.values().next().value || null;
+  const titleEl = document.getElementById('mobile-active-title');
+  if (titleEl) {
+    titleEl.textContent = rt ? (rt.conn?.label || rt.conn?.name || rt.conn?.host || rt.conn?.nodeId || '') : '';
+  }
+  const ctrlBtn = document.getElementById('mdock-ctrl');
+  if (ctrlBtn) {
+    const canCtrl = Boolean(rt && rt.kind !== 'ssh' && !rt.state.viewOnly);
+    const isSsh = Boolean(rt && rt.kind === 'ssh');
+    ctrlBtn.disabled = !rt || isSsh;
+    ctrlBtn.classList.toggle('active', canCtrl);
+    ctrlBtn.innerHTML = isSsh
+      ? '<span class="mi">💻</span><span>SSH</span>'
+      : (canCtrl ? '<span class="mi">🖱️</span><span>제어</span>' : '<span class="mi">👁️</span><span>보기</span>');
+  }
+  const zoomBtn = document.getElementById('mdock-zoom');
+  if (zoomBtn) {
+    const z = rt?.kind === 'agent' ? (rt.client?.getZoom?.() || 1) : (rt?.zoom || 1);
+    zoomBtn.disabled = !rt || rt.kind === 'ssh';
+    zoomBtn.classList.toggle('active', z > 1.02);
+    zoomBtn.innerHTML = `<span class="mi">🔍</span><span>${z > 1.02 ? `${z.toFixed(1)}×` : '1×'}</span>`;
   }
 }
 
@@ -699,6 +783,7 @@ function setActiveTile(tileId) {
     rt.el.classList.toggle('mobile-active', id === activeTileId);
   }
   renderMobileTabs();
+  syncMobileDock();
   vkbdChat?.refreshTargetLabel?.();
 }
 
@@ -714,7 +799,7 @@ function renderMobileTabs() {
   if (!mobileTabsEl) return;
   const mobile = isMobileViewport();
   const hasTiles = wallState.tiles.length > 0;
-  mobileTabsEl.classList.toggle('show', mobile && hasTiles);
+  mobileTabsEl.classList.toggle('show', mobile && wallState.tiles.length > 1);
   wallEl.classList.toggle('mobile-focus', mobile && hasTiles && !mobileStack);
   wallEl.classList.toggle('mobile-stack', mobile && hasTiles && mobileStack);
   if (!mobile || !hasTiles) return;
@@ -774,6 +859,7 @@ function applyAllTileGeometry() {
   wallEmptyEl.hidden = wallState.tiles.length > 0;
   updateGlobalViewOnlyButton();
   renderMobileTabs();
+  syncMobileDock();
 }
 
 function setPreset(preset) {
@@ -967,6 +1053,9 @@ function createTileEl(state, conn, kind, opts = {}) {
     lastPointer: { x: 0, y: 0 },
     touchMode: isCoarsePointer,
     rfbCur: { x: 0.5, y: 0.5 },
+    zoom: 1,
+    panX: 0,
+    panY: 0,
     status: 'connecting',
     reconnectTimer: null,
     reconnectAttempt: 0,
@@ -1148,6 +1237,7 @@ function connectTile(rt) {
       rotation: rt.state.rotation || 0,
       onStatus: (s) => { if (rt.client === client) updateTileStatus(rt, s); },
       onEvent: (ev) => { if (rt.client === client) handleClientEvent(rt, ev); },
+      onZoomChange: () => syncMobileDock(),
     });
     rt.client = client;
     client.connect();
@@ -1392,8 +1482,8 @@ function mapPointer(rt, ev) {
   const wrapW = isSwapped ? br.height : br.width;
   const wrapH = isSwapped ? br.width : br.height;
 
-  const cx = ev.clientX - br.left - br.width / 2;
-  const cy = ev.clientY - br.top - br.height / 2;
+  const cx = (ev.clientX - br.left - br.width / 2 - (rt.panX || 0)) / Math.max(0.01, rt.zoom || 1);
+  const cy = (ev.clientY - br.top - br.height / 2 - (rt.panY || 0)) / Math.max(0.01, rt.zoom || 1);
   let ux, uy;
   if (rot === 90) { ux = cy; uy = -cx; }
   else if (rot === 270) { ux = -cy; uy = cx; }
@@ -1465,6 +1555,11 @@ function setupInput(rt) {
     if (p) { rt.lastPointer = p; rt.client?.sendPointer(rt.mask, p.x, p.y); }
   });
   canvas.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      setTileZoom(rt, (rt.zoom || 1) * (e.deltaY < 0 ? 1.2 : 1 / 1.2));
+      return;
+    }
     e.preventDefault();
     if (rt.state.viewOnly) { flashViewOnly(rt); return; }
     const p = mapPointer(rt, e);
@@ -1497,22 +1592,57 @@ function setupInput(rt) {
   });
   canvas.addEventListener('blur', () => releaseInputs(rt));
 
-  // Touch trackpad mode for VNC/RDP on mobile/tablets
+  // Touch trackpad + in-app pinch-to-zoom/pan for VNC/RDP (works in BOTH view-only and control mode)
   const vcur = rt.el.querySelector('.rfb-vcursor');
   const placeRfbCursor = () => {
     if (!vcur) return;
-    if (!rt.touchMode || rt.state.viewOnly) { vcur.style.display = 'none'; return; }
+    if (!rt.touchMode || rt.state.viewOnly || !canvas.width || !canvas.height) { vcur.style.display = 'none'; return; }
+    const body = rt.el.querySelector('.tile-body');
+    const bw = body?.clientWidth || 1, bh = body?.clientHeight || 1;
+    const rot = Number(rt.state.rotation) || 0;
+    const isSwapped = rot === 90 || rot === 270;
+    const wrapW = isSwapped ? bh : bw, wrapH = isSwapped ? bw : bh;
+    const scale = Math.min(wrapW / canvas.width, wrapH / canvas.height) || 1;
+    const dw = canvas.width * scale, dh = canvas.height * scale;
+    const ox = (wrapW - dw) / 2, oy = (wrapH - dh) / 2;
+    const ux = ox + rt.rfbCur.x * dw - wrapW / 2;
+    const uy = oy + rt.rfbCur.y * dh - wrapH / 2;
+    let dx, dy;
+    if (rot === 90) { dx = -uy; dy = ux; }
+    else if (rot === 270) { dx = uy; dy = -ux; }
+    else if (rot === 180) { dx = -ux; dy = -uy; }
+    else { dx = ux; dy = uy; }
+    const z = rt.zoom || 1;
     vcur.style.display = 'block';
-    vcur.style.left = `${rt.rfbCur.x * 100}%`;
-    vcur.style.top = `${rt.rfbCur.y * 100}%`;
+    vcur.style.left = `${bw / 2 + (rt.panX || 0) + dx * z}px`;
+    vcur.style.top = `${bh / 2 + (rt.panY || 0) + dy * z}px`;
   };
+  rt.placeRfbCursor = placeRfbCursor;
   let tState = null;
   let lastTap = 0;
   let lastMoveT = 0;
   canvas.addEventListener('touchstart', (e) => {
+    const t0 = e.touches[0];
+    if (e.touches.length === 2) {
+      if (tState?.lp) clearTimeout(tState.lp);
+      const t1 = e.touches[1];
+      const mx = (t0.clientX + t1.clientX) / 2, my = (t0.clientY + t1.clientY) / 2;
+      const dist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+      if (rt.touchMode && !rt.state.viewOnly) e.preventDefault();
+      tState = {
+        count: 2, sx: mx, sy: my, lx: mx, ly: my,
+        startDist: dist, startZoom: rt.zoom || 1, startPanX: rt.panX || 0, startPanY: rt.panY || 0,
+        pinching: (rt.zoom || 1) > 1.02, moved: false, longPressed: false, lp: null, at: Date.now(),
+      };
+      return;
+    }
+    if (rt.state.viewOnly && (rt.zoom || 1) > 1.02 && e.touches.length === 1) {
+      e.preventDefault();
+      tState = { count: 1, panning: true, sx: t0.clientX, sy: t0.clientY, startPanX: rt.panX || 0, startPanY: rt.panY || 0, moved: true, lp: null, at: Date.now() };
+      return;
+    }
     if (!rt.touchMode || rt.state.viewOnly) return;
     e.preventDefault();
-    const t0 = e.touches[0];
     if (e.touches.length === 1) {
       const lp = setTimeout(() => {
         if (tState && !tState.moved && tState.count === 1) {
@@ -1524,18 +1654,44 @@ function setupInput(rt) {
         }
       }, 500);
       tState = { count: 1, sx: t0.clientX, sy: t0.clientY, lx: t0.clientX, ly: t0.clientY, moved: false, longPressed: false, lp, at: Date.now() };
-    } else if (e.touches.length === 2) {
-      if (tState?.lp) clearTimeout(tState.lp);
-      const t1 = e.touches[1];
-      const mx = (t0.clientX + t1.clientX) / 2, my = (t0.clientY + t1.clientY) / 2;
-      tState = { count: 2, sx: mx, sy: my, lx: mx, ly: my, moved: false, longPressed: false, lp: null, at: Date.now() };
     }
     placeRfbCursor();
   }, { passive: false });
   canvas.addEventListener('touchmove', (e) => {
-    if (!rt.touchMode || rt.state.viewOnly || !tState) return;
-    e.preventDefault();
+    if (!tState) return;
     const now = performance.now();
+    if (e.touches.length === 2 && tState.startDist) {
+      const t0 = e.touches[0], t1 = e.touches[1];
+      const mx = (t0.clientX + t1.clientX) / 2, my = (t0.clientY + t1.clientY) / 2;
+      const dist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+      if (!tState.pinching && Math.abs(dist - tState.startDist) > 10) tState.pinching = true;
+      if (tState.pinching) {
+        e.preventDefault();
+        tState.moved = true;
+        setTileZoom(rt, tState.startZoom * (dist / tState.startDist), tState.startPanX + (mx - tState.sx), tState.startPanY + (my - tState.sy));
+        return;
+      }
+      if (rt.touchMode && !rt.state.viewOnly) {
+        e.preventDefault();
+        const dy = my - tState.ly;
+        if (Math.abs(dy) > 12) {
+          tState.moved = true;
+          tState.ly = my;
+          const bit = dy > 0 ? RFB_BUTTON.WHEEL_UP : RFB_BUTTON.WHEEL_DOWN;
+          rt.client?.sendPointer(bit, rt.lastPointer.x, rt.lastPointer.y);
+          rt.client?.sendPointer(0, rt.lastPointer.x, rt.lastPointer.y);
+        }
+      }
+      return;
+    }
+    if (tState.panning && e.touches.length === 1) {
+      e.preventDefault();
+      const t0 = e.touches[0];
+      setTileZoom(rt, rt.zoom || 1, tState.startPanX + (t0.clientX - tState.sx), tState.startPanY + (t0.clientY - tState.sy));
+      return;
+    }
+    if (!rt.touchMode || rt.state.viewOnly) return;
+    e.preventDefault();
     if (tState.count === 1 && e.touches.length === 1) {
       const t0 = e.touches[0];
       const dx = t0.clientX - tState.lx, dy = t0.clientY - tState.ly;
@@ -1555,36 +1711,27 @@ function setupInput(rt) {
         rt.lastPointer = { x: px, y: py };
         rt.client?.sendPointer(rt.mask, px, py);
       }
-    } else if (e.touches.length === 2) {
-      const t0 = e.touches[0], t1 = e.touches[1];
-      const my = (t0.clientY + t1.clientY) / 2;
-      const dy = my - tState.ly;
-      if (Math.abs(dy) > 12) {
-        tState.moved = true;
-        tState.ly = my;
-        const bit = dy > 0 ? RFB_BUTTON.WHEEL_UP : RFB_BUTTON.WHEEL_DOWN;
-        rt.client?.sendPointer(bit, rt.lastPointer.x, rt.lastPointer.y);
-        rt.client?.sendPointer(0, rt.lastPointer.x, rt.lastPointer.y);
-      }
     }
   }, { passive: false });
   canvas.addEventListener('touchend', (e) => {
-    if (!rt.touchMode || rt.state.viewOnly || !tState) return;
-    e.preventDefault();
+    if (!tState) return;
     if (tState.lp) clearTimeout(tState.lp);
-    if (!tState.moved && !tState.longPressed) {
-      const px = Math.floor(rt.rfbCur.x * Math.max(1, canvas.width - 1));
-      const py = Math.floor(rt.rfbCur.y * Math.max(1, canvas.height - 1));
-      if (tState.count === 2) {
-        rt.client?.sendPointer(RFB_BUTTON.RIGHT, px, py);
-        rt.client?.sendPointer(0, px, py);
-      } else if (Date.now() - tState.at < 380) {
-        const now = Date.now();
-        const clicks = now - lastTap < 320 ? 2 : 1;
-        lastTap = now;
-        for (let i = 0; i < clicks; i += 1) {
-          rt.client?.sendPointer(RFB_BUTTON.LEFT, px, py);
+    if (rt.touchMode && !rt.state.viewOnly && !tState.pinching && !tState.panning) {
+      e.preventDefault();
+      if (!tState.moved && !tState.longPressed) {
+        const px = Math.floor(rt.rfbCur.x * Math.max(1, canvas.width - 1));
+        const py = Math.floor(rt.rfbCur.y * Math.max(1, canvas.height - 1));
+        if (tState.count === 2) {
+          rt.client?.sendPointer(RFB_BUTTON.RIGHT, px, py);
           rt.client?.sendPointer(0, px, py);
+        } else if (Date.now() - tState.at < 380) {
+          const now = Date.now();
+          const clicks = now - lastTap < 320 ? 2 : 1;
+          lastTap = now;
+          for (let i = 0; i < clicks; i += 1) {
+            rt.client?.sendPointer(RFB_BUTTON.LEFT, px, py);
+            rt.client?.sendPointer(0, px, py);
+          }
         }
       }
     }
@@ -1752,6 +1899,66 @@ function bindUI() {
     setSidebarOpen(sidebarEl?.classList.contains('collapsed'));
   });
   sidebarBackdropEl?.addEventListener('click', () => setSidebarOpen(false));
+  // Mobile bottom dock & ⋮ action sheet
+  const mSheet = document.getElementById('mobile-sheet');
+  const mSheetBd = document.getElementById('mobile-sheet-backdrop');
+  const setSheetOpen = (open) => {
+    if (mSheet) mSheet.hidden = !open;
+    if (mSheetBd) mSheetBd.hidden = !open;
+  };
+  document.getElementById('btn-mobile-more')?.addEventListener('click', () => setSheetOpen(Boolean(mSheet?.hidden)));
+  document.getElementById('mdock-more')?.addEventListener('click', () => setSheetOpen(Boolean(mSheet?.hidden)));
+  document.getElementById('msheet-close')?.addEventListener('click', () => setSheetOpen(false));
+  mSheetBd?.addEventListener('click', () => setSheetOpen(false));
+  const curActiveRt = () => (activeTileId ? tiles.get(activeTileId) : null) || tiles.values().next().value || null;
+  document.getElementById('mdock-ctrl')?.addEventListener('click', () => {
+    const rt = curActiveRt();
+    if (!rt || rt.kind === 'ssh') return;
+    toggleTileViewOnly(rt.id);
+    syncMobileDock();
+  });
+  document.getElementById('mdock-oskbd')?.addEventListener('click', () => {
+    const rt = curActiveRt();
+    if (!rt) { topStatus('먼저 원격 타일을 선택하세요'); return; }
+    toggleOsKeyboardForTile(rt);
+  });
+  document.getElementById('mdock-vkbd')?.addEventListener('click', () => {
+    vkbdChat?.setVkbdOpen?.(Boolean(document.getElementById('vkbd')?.hidden));
+  });
+  document.getElementById('mdock-zoom')?.addEventListener('click', () => {
+    const rt = curActiveRt();
+    if (!rt) return;
+    const z = cycleTileZoom(rt);
+    topStatus(`확대 비율: ${z.toFixed(1)}×`);
+  });
+  document.getElementById('mdock-chat')?.addEventListener('click', () => {
+    vkbdChat?.setChatOpen?.(Boolean(document.getElementById('chat-drawer')?.hidden));
+  });
+  document.querySelectorAll('[data-ms-preset]').forEach((b) => {
+    b.addEventListener('click', () => {
+      mobileStack = false;
+      setPreset(b.dataset.msPreset);
+      setSheetOpen(false);
+    });
+  });
+  document.querySelectorAll('[data-ms-act]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const act = b.dataset.msAct;
+      const rt = curActiveRt();
+      setSheetOpen(false);
+      if (act === 'stack') { mobileStack = !mobileStack; renderMobileTabs(); }
+      else if (act === 'zoom-reset' && rt) { setTileZoom(rt, 1, 0, 0); topStatus('확대 비율: 1.0×'); }
+      else if (act === 'rot' && rt) rt.el.querySelector('.tile-rot')?.click();
+      else if (act === 'fit' && rt) fitTileToAspect(rt);
+      else if (act === 'tools' && rt) rt.el.querySelector('.tile-tools-btn')?.click();
+      else if (act === 'max' && rt) toggleMaximize(rt.id);
+      else if (act === 'touch' && rt) toggleTileTouchMode(rt);
+      else if (act === 'close-tile' && rt) closeTile(rt.id);
+      else if (act === 'global-vo') toggleGlobalViewOnly();
+      else if (act === 'add') openDialog(null);
+      else if (act === 'close-all') closeAllTiles();
+    });
+  });
   $('#btn-dialog-cancel').addEventListener('click', () => dialogEl.close());
   field('protocol').addEventListener('change', () => {
     if (!editingId) field('port').value = DEFAULT_PORTS[field('protocol').value] || 5900;
