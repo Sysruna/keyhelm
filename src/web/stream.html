@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
   <title>KeyHelm — Multi-Host Remote Console</title>
   <style>
     :root { --bg:#050a17; --panel:#0f172a; --panel2:#0b1220; --line:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --accent:#38bdf8; }
@@ -30,7 +30,8 @@
     video, img.screen { max-width:100%; max-height:100%; width:100%; height:100%; object-fit:contain; user-select:none; background:#000; pointer-events:none; }
     img.screen { display:none; }
     /* Invisible IME sink positioned over stage so typing Korean/CJK directly on screen works naturally */
-    #imeSink { position:absolute; inset:0; width:100%; height:100%; opacity:0.001; background:transparent; color:transparent; caret-color:transparent; border:0; outline:0; resize:none; cursor:crosshair; font-size:16px; z-index:2; touch-action:none; }
+    #imeSink { position:absolute; inset:0; width:100%; height:100%; opacity:0.001; background:transparent; color:transparent; caret-color:transparent; border:0; outline:0; resize:none; cursor:crosshair; font-size:16px; z-index:2; touch-action:pan-x pan-y pinch-zoom; }
+    .single-stage.control #imeSink { touch-action:pinch-zoom; }
     #vCursor { position:absolute; width:18px; height:18px; margin:-9px 0 0 -9px; border-radius:50%; border:2px solid #38bdf8; background:rgba(56,189,248,.22); box-shadow:0 0 0 1px rgba(0,0,0,.6); pointer-events:none; display:none; z-index:4; }
     #vCursor.drag { border-color:#22c55e; background:rgba(34,197,94,.3); }
     .touch-bar { display:none; gap:5px; padding:5px 8px; background:#0b1220; border-top:1px solid var(--line); justify-content:center; flex-wrap:wrap; }
@@ -68,6 +69,7 @@
       button, select { padding:4px 7px; font-size:11px; }
       #typeBar { margin-left:0; width:100%; }
       #typeInput { flex:1; max-width:none; }
+      input, select, textarea { font-size:16px !important; }
     }
     body.embed header { padding:4px 6px; gap:4px; background:#0b1220; }
     body.embed .hide-embed { display:none !important; }

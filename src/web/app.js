@@ -1440,6 +1440,7 @@ function setupInput(rt) {
   const { canvas } = rt;
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch' && (rt.state.viewOnly || rt.touchMode)) return;
     e.preventDefault();
     try { canvas.focus({ preventScroll: true }); } catch { canvas.focus(); }
     if (rt.state.viewOnly) { flashViewOnly(rt); return; }
@@ -1450,6 +1451,7 @@ function setupInput(rt) {
     if (p) { rt.lastPointer = p; rt.client?.sendPointer(rt.mask, p.x, p.y); }
   });
   canvas.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'touch' && (rt.state.viewOnly || rt.touchMode)) return;
     e.preventDefault();
     const bit = mouseBit(e.button);
     if (bit) rt.mask &= ~bit;
@@ -1835,14 +1837,17 @@ function setupVisualViewportSync() {
     const vv = window.visualViewport;
     const h = vv ? vv.height : window.innerHeight;
     const top = vv ? vv.offsetTop : 0;
-    if (h > baselineH) baselineH = h;
-    root.style.setProperty('--vvh', `${Math.round(h)}px`);
-    root.style.setProperty('--vvt', `${Math.round(top)}px`);
+    const isZoomed = Boolean(vv && vv.scale && vv.scale > 1.05);
+    if (!isZoomed && h > baselineH) baselineH = h;
+    if (!isZoomed) {
+      root.style.setProperty('--vvh', `${Math.round(h)}px`);
+      root.style.setProperty('--vvt', `${Math.round(top)}px`);
+    }
     const mobile = isMobileViewport();
-    const kbdOpen = mobile && ((baselineH - h) > 110 || isTextInputFocused());
+    const kbdOpen = mobile && !isZoomed && ((baselineH - h) > 110 || isTextInputFocused());
     const changed = document.body.classList.contains('kbd-open') !== kbdOpen;
     document.body.classList.toggle('kbd-open', kbdOpen);
-    if (mobile && top > 0 && kbdOpen) {
+    if (mobile && top > 0 && kbdOpen && !isZoomed) {
       try { window.scrollTo(0, 0); } catch {}
     }
     if (changed) {
