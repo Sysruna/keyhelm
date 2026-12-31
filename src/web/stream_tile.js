@@ -720,6 +720,7 @@ export class AgentStreamClient {
       }
     });
     this.ime.addEventListener('blur', () => {
+      if (this.isCoarse) this.ime.setAttribute('inputmode', 'none');
       if (this.controlling) this.sendInput({ cmd: 'panic_release' }).catch(() => {});
     });
   }

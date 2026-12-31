@@ -860,7 +860,8 @@ function createTileEl(state, conn, kind, opts = {}) {
       <span class="tile-proto"></span>
       <span class="tile-name"></span>
       <span class="tile-size"></span>
-      <button type="button" class="tile-btn tile-tools-btn" title="빠른 도구 / 한글 전송 바 열기">⌨️</button>
+      <button type="button" class="tile-btn tile-oskbd" title="OS 키보드 열기/닫기">⌨️↑</button>
+      <button type="button" class="tile-btn tile-tools-btn" title="빠른 도구 / 한글 전송 바 열기">🛠️</button>
       <button type="button" class="tile-btn tile-rot" title="화면 90° 회전">↻</button>
       <button type="button" class="tile-btn tile-fit" title="원본 가로·세로 비율에 타일 맞춤">📐</button>
       <button type="button" class="tile-btn tile-vo" title="뷰온리 전환"></button>
@@ -921,6 +922,15 @@ function createTileEl(state, conn, kind, opts = {}) {
   wallEl.appendChild(el);
 
   const toolsBar = el.querySelector('.tile-tools');
+  el.querySelector('.tile-oskbd').addEventListener('pointerdown', (e) => {
+    // Keep gesture inside the same tap frame for iOS Safari synchronous focus()
+    e.stopPropagation();
+  });
+  el.querySelector('.tile-oskbd').addEventListener('click', (e) => {
+    e.stopPropagation();
+    setActiveTile(rt.id);
+    toggleOsKeyboardForTile(rt);
+  });
   el.querySelector('.tile-tools-btn').addEventListener('click', (e) => {
     e.stopPropagation();
     const open = toolsBar.hidden;
@@ -1619,6 +1629,36 @@ function sendActionToTile(rt, act) {
   }
 }
 
+function toggleOsKeyboardForTile(rt) {
+  if (!rt) { topStatus('먼저 원격 타일을 선택하세요'); return; }
+  const ae = document.activeElement;
+  const isAlreadyOpen = document.body.classList.contains('kbd-open')
+    || ae === rt.client?.ime
+    || ae === document.getElementById('vkbd-text-input');
+  if (isAlreadyOpen) {
+    if (rt.kind === 'agent') rt.client?.setNativeKeyboard?.(false);
+    try { ae?.blur?.(); } catch {}
+    return;
+  }
+  if (rt.kind === 'agent') {
+    if (rt.state.viewOnly) {
+      topStatus('읽기 전용 모드 — 👁️ 버튼으로 제어 가능으로 전환한 뒤 키보드를 여세요');
+      return;
+    }
+    rt.client?.setNativeKeyboard?.(true);
+    return;
+  }
+  if (rt.kind === 'ssh') {
+    try { rt.client?.ime?.focus?.({ preventScroll: true }); } catch {}
+    return;
+  }
+  // VNC / RDP: focus the unified UTF-8 input bar inside #vkbd so OS Korean IME works cleanly
+  if (rt.state.viewOnly) { flashViewOnly(rt); return; }
+  vkbdChat?.setVkbdOpen?.(true);
+  const inp = document.getElementById('vkbd-text-input');
+  try { inp?.focus?.({ preventScroll: true }); } catch {}
+}
+
 function toggleTileTouchMode(rt) {
   if (!rt) return false;
   if (rt.kind === 'agent') return rt.client?.toggleInputMode?.() === 'touch';
@@ -1782,6 +1822,7 @@ async function init() {
     setPreset,
     sendToTile: sendActionToTile,
     toggleTileTouchMode,
+    openOsKeyboard: toggleOsKeyboardForTile,
     topStatus,
   });
   if (wallState.tiles.length > 0 && !activeTileId) setActiveTile(wallState.tiles[0].id);

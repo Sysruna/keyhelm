@@ -479,6 +479,30 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
     try { localStorage.setItem('kh_input_mode', inputMode); } catch {}
     applyInputMode();
   };
+  const btnOsKbd = el('btnOsKbd');
+  if (btnOsKbd) {
+    btnOsKbd.onclick = () => {
+      if (document.activeElement === imeSink && imeSink.getAttribute('inputmode') !== 'none') {
+        if (isCoarse) imeSink.setAttribute('inputmode', 'none');
+        imeSink.blur();
+        btnOsKbd.classList.remove('active');
+        btnOsKbd.textContent = '⌨️↑ OS키보드';
+        return;
+      }
+      if (!controlling) { setStatus('먼저 [제어 임대] 또는 [인간 인계]를 클릭하세요'); return; }
+      imeSink.setAttribute('inputmode', 'text');
+      try { imeSink.focus({ preventScroll: true }); } catch { imeSink.focus(); }
+      btnOsKbd.classList.add('active');
+      btnOsKbd.textContent = '⌨️↓ 닫기';
+    };
+  }
+  imeSink.addEventListener('blur', () => {
+    if (isCoarse) imeSink.setAttribute('inputmode', 'none');
+    if (btnOsKbd) {
+      btnOsKbd.classList.remove('active');
+      btnOsKbd.textContent = '⌨️↑ OS키보드';
+    }
+  });
   el('tbLeft').onclick = () => sendInput({ cmd: 'click', x: vCur.x, y: vCur.y, button: 'left', clicks: 1 });
   el('tbDbl').onclick = () => sendInput({ cmd: 'click', x: vCur.x, y: vCur.y, button: 'left', clicks: 2 });
   el('tbRight').onclick = () => sendInput({ cmd: 'click', x: vCur.x, y: vCur.y, button: 'right', clicks: 1 });

@@ -12,6 +12,7 @@ export function initVkbdAndChat(bridge) {
     setPreset,
     sendToTile,
     toggleTileTouchMode,
+    openOsKeyboard,
     topStatus = () => {},
   } = bridge;
 
@@ -87,8 +88,15 @@ export function initVkbdAndChat(bridge) {
 
   btnVkbd?.addEventListener('click', () => setVkbdOpen(Boolean(vkbd?.hidden)));
   document.getElementById('vkbd-close')?.addEventListener('click', () => setVkbdOpen(false));
+  document.getElementById('vkbd-oskbd')?.addEventListener('click', () => {
+    const rt = getActiveTile?.();
+    if (!rt) { topStatus('먼저 원격 타일을 선택하세요'); return; }
+    openOsKeyboard?.(rt);
+  });
   document.getElementById('vkbd-blur')?.addEventListener('click', () => {
     vkbdInput?.blur?.();
+    const rt = getActiveTile?.();
+    if (rt?.kind === 'agent') rt.client?.setNativeKeyboard?.(false);
     document.activeElement?.blur?.();
   });
   document.getElementById('chat-kbd-close')?.addEventListener('click', () => {

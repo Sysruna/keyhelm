@@ -91,6 +91,7 @@ test('broker serves /console, /ssh_term.js, and /api/connections/:id/rdp-file wi
     assert.match(rootHtml, /data-preset="cols"/);
     assert.match(rootHtml, /id="vkbd"/);
     assert.match(rootHtml, /id="vkbd-blur"/);
+    assert.match(rootHtml, /id="vkbd-oskbd"/);
     assert.match(rootHtml, /interactive-widget=resizes-content/);
     assert.match(rootHtml, /body\.kbd-open/);
     assert.match(rootHtml, /id="chat-drawer"/);
