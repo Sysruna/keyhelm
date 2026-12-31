@@ -182,6 +182,7 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
       '/input_capture.js': 'input_capture.js',
       '/rfb_client.js': 'rfb_client.js',
       '/ssh_term.js': 'ssh_term.js',
+      '/stream_tile.js': 'stream_tile.js',
       '/stream': 'stream.html',
       '/stream.js': 'stream.js',
     };

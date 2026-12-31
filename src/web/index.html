@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>KeyHelm — 통합 원격 제어 콘솔 (실시간 · VNC · SSH · RDP)</title>
+  <title>KeyHelm — 통합 원격 제어 콘솔</title>
   <style>
     :root {
       --bg: #020617;
@@ -23,69 +23,97 @@
     body {
       margin: 0; background: var(--bg); color: var(--text);
       font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans KR", sans-serif;
-      font-size: 14px; display: flex; flex-direction: column; overflow: hidden;
+      font-size: 13px; display: flex; flex-direction: column; overflow: hidden;
     }
-    button, select, input {
+    button, select, input, textarea {
       background: #1e293b; color: #f8fafc; border: 1px solid var(--line-2);
-      border-radius: 6px; padding: 6px 10px; font: inherit;
+      border-radius: 6px; padding: 5px 9px; font: inherit;
     }
-    button { cursor: pointer; }
+    button { cursor: pointer; white-space: nowrap; }
     button:hover { background: #334155; }
     button.primary { background: #0369a1; border-color: #0284c7; }
     button.primary:hover { background: #0284c7; }
-    button.danger:hover { background: #7f1d1d; border-color: #b91c1c; }
-    input:focus, select:focus, canvas:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+    button.danger { background: #7f1d1d; border-color: #b91c1c; color: #fee2e2; }
+    button.danger:hover { background: #991b1b; border-color: #ef4444; }
+    button.active { background: #0c4a6e; border-color: #38bdf8; color: #e0f2fe; }
+    input:focus, select:focus, textarea:focus, canvas:focus { outline: 2px solid var(--accent); outline-offset: 0; }
     .muted { color: var(--muted); }
     [hidden] { display: none !important; }
 
     .topbar {
-      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-      padding: 8px 14px; background: var(--panel-2); border-bottom: 1px solid var(--line);
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      padding: 7px 12px; background: var(--panel-2); border-bottom: 1px solid var(--line);
       flex: 0 0 auto;
     }
-    .brand { display: flex; align-items: baseline; gap: 8px; margin-right: 6px; }
-    .brand strong { font-size: 16px; letter-spacing: .02em; }
-    .brand span { font-size: 12px; color: var(--muted); }
-    .group.presets { display: inline-flex; gap: 4px; padding: 3px; background: #0b1220; border: 1px solid var(--line); border-radius: 8px; }
-    .group.presets button { border: 1px solid transparent; background: transparent; padding: 5px 10px; }
+    .brand { display: flex; align-items: baseline; gap: 7px; margin-right: 4px; }
+    .brand strong { font-size: 15px; letter-spacing: .02em; }
+    .brand span { font-size: 11px; color: var(--muted); }
+    .group.presets { display: inline-flex; gap: 2px; padding: 2px; background: #0b1220; border: 1px solid var(--line); border-radius: 8px; flex-wrap: wrap; }
+    .group.presets button { border: 1px solid transparent; background: transparent; padding: 4px 8px; font-size: 12px; }
     .group.presets button:hover { background: #1e293b; }
     .group.presets button.active { background: #0c4a6e; border-color: #0284c7; color: #e0f2fe; font-weight: 600; }
-    .global-vo { border-color: var(--warn); color: #fde68a; }
+    .global-vo { border-color: var(--warn); color: #fde68a; font-size: 12px; }
     .global-vo.active { background: #78350f; border-color: var(--warn); }
     .top-status { margin-left: auto; font-size: 12px; color: var(--muted); }
 
-    .app { flex: 1; display: flex; min-height: 0; }
+    .app { flex: 1; display: flex; min-height: 0; position: relative; }
 
     .sidebar {
-      width: 320px; flex: 0 0 320px; background: var(--panel); border-right: 1px solid var(--line);
+      width: 300px; flex: 0 0 300px; background: var(--panel); border-right: 1px solid var(--line);
       display: flex; flex-direction: column; min-height: 0;
     }
+    .sidebar.collapsed { display: none; }
     .side-head {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 10px 12px; font-weight: 600; border-bottom: 1px solid var(--line);
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 9px 10px; font-weight: 600; border-bottom: 1px solid var(--line);
     }
-    .count { background: #1e293b; border-radius: 999px; padding: 1px 9px; font-size: 12px; color: var(--muted); }
-    .conn-list { overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+    .side-head-left { display: flex; align-items: center; gap: 6px; }
+    .count { background: #1e293b; border-radius: 999px; padding: 1px 8px; font-size: 11px; color: var(--muted); }
+    .side-controls {
+      padding: 8px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px;
+    }
+    .side-search { width: 100%; background: #020617; padding: 6px 9px; font-size: 12px; }
+    .filter-row { display: flex; gap: 4px; flex-wrap: wrap; }
+    .chip {
+      padding: 2px 7px; font-size: 11px; border-radius: 999px; background: #0f172a;
+      border: 1px solid var(--line-2); color: var(--muted);
+    }
+    .chip.active { background: #0c4a6e; border-color: #38bdf8; color: #e0f2fe; font-weight: 600; }
+
+    .conn-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 7px; }
     .conn-item {
-      border: 1px solid var(--line); background: var(--panel-2); border-radius: 8px; padding: 9px 10px;
-      display: flex; flex-direction: column; gap: 6px;
+      border: 1px solid var(--line); background: var(--panel-2); border-radius: 8px; padding: 8px 9px;
+      display: flex; flex-direction: column; gap: 5px;
     }
     .conn-item:hover { border-color: var(--line-2); }
+    .conn-item.is-open { border-color: #0284c7; background: #0c192c; }
     .conn-name { font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-    .badge { font-size: 10px; letter-spacing: .04em; background: #0c4a6e; color: #bae6fd; border-radius: 4px; padding: 1px 6px; font-weight: 700; }
-    .conn-addr { font-family: ui-monospace, monospace; font-size: 12px; color: #cbd5e1; word-break: break-all; }
-    .conn-meta { font-size: 12px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
-    .conn-actions { display: flex; gap: 6px; }
-    .conn-actions button { padding: 4px 9px; font-size: 12px; }
-    .empty-side { padding: 28px 16px; text-align: center; color: var(--muted); }
-    .empty-side p { margin: 6px 0; }
-    .empty-icon { font-size: 30px; }
+    .led-dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; display: inline-block; flex: 0 0 auto; }
+    .led-dot.on { background: var(--ok); }
+    .badge { font-size: 10px; letter-spacing: .04em; background: #0c4a6e; color: #bae6fd; border-radius: 4px; padding: 1px 5px; font-weight: 700; }
+    .badge.agent { background: #0e7490; color: #cffafe; }
+    .badge.vnc { background: #1e3a8a; color: #bfdbfe; }
+    .badge.ssh { background: #14532d; color: #bbf7d0; }
+    .badge.rdp { background: #4c1d95; color: #ddd6fe; }
+    .badge.orient { background: #334155; color: #e2e8f0; font-weight: 600; }
+    .conn-addr { font-family: ui-monospace, monospace; font-size: 11px; color: #cbd5e1; word-break: break-all; }
+    .conn-meta { font-size: 11px; color: var(--muted); display: flex; gap: 7px; flex-wrap: wrap; }
+    .conn-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+    .conn-actions button, .conn-actions a { padding: 3px 8px; font-size: 11px; text-decoration: none; }
+    .nav-link {
+      display: inline-flex; align-items: center; text-decoration: none; background: #1e293b; color: #e2e8f0;
+      border: 1px solid var(--line-2); border-radius: 6px; padding: 4px 9px; font-size: 12px;
+    }
+    .nav-link:hover { border-color: var(--accent); background: #334155; }
+    .empty-side { padding: 24px 14px; text-align: center; color: var(--muted); }
+    .empty-side p { margin: 5px 0; }
+    .empty-icon { font-size: 28px; }
 
     .wall {
       position: relative; flex: 1; min-width: 0; overflow: hidden;
       background:
-        linear-gradient(rgba(30, 41, 59, .35) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(30, 41, 59, .35) 1px, transparent 1px),
+        linear-gradient(rgba(30, 41, 59, .3) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(30, 41, 59, .3) 1px, transparent 1px),
         #050a17;
       background-size: 32px 32px;
     }
@@ -95,95 +123,134 @@
       padding: 24px; pointer-events: none;
     }
     .wall-empty p { margin: 5px 0; }
+    .empty-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 10px; pointer-events: auto; }
 
     .tile {
-      position: absolute; display: flex; flex-direction: column; min-width: 120px; min-height: 90px;
+      position: absolute; display: flex; flex-direction: column; min-width: 140px; min-height: 110px;
       background: #0b1220; border: 2px solid var(--line-2); border-radius: 8px; overflow: hidden;
       box-shadow: 0 6px 22px rgba(0, 0, 0, .45);
     }
-    .tile.view-only { border-color: var(--warn); }
+    .tile.view-only { border-color: #ca8a04; }
     .tile.control { border-color: var(--ok); }
     .tile.maximized { left: 0 !important; top: 0 !important; width: 100% !important; height: 100% !important; border-radius: 0; z-index: 1000; }
     .tile-bar {
-      flex: 0 0 auto; height: 30px; display: flex; align-items: center; gap: 6px;
-      padding: 0 6px 0 8px; background: #111c33; border-bottom: 1px solid var(--line);
+      flex: 0 0 auto; height: 30px; display: flex; align-items: center; gap: 5px;
+      padding: 0 5px 0 7px; background: #111c33; border-bottom: 1px solid var(--line);
       cursor: move; user-select: none; white-space: nowrap;
     }
-    .tile-led { width: 9px; height: 9px; border-radius: 50%; background: #64748b; flex: 0 0 auto; }
+    .tile-led { width: 8px; height: 8px; border-radius: 50%; background: #64748b; flex: 0 0 auto; }
     .tile-led[data-state="connecting"] { background: var(--warn); animation: pulse 1s infinite alternate; }
     .tile-led[data-state="connected"] { background: var(--ok); }
     .tile-led[data-state="error"] { background: var(--err); }
     .tile-led[data-state="disconnected"] { background: #64748b; }
     @keyframes pulse { from { opacity: .35; } to { opacity: 1; } }
+    .tile-proto { font-size: 9px; font-weight: 700; padding: 1px 4px; border-radius: 3px; background: #1e293b; color: #bae6fd; flex: 0 0 auto; }
+    .tile-proto.agent { background: #0e7490; color: #cffafe; }
+    .tile-proto.vnc { background: #1e3a8a; color: #bfdbfe; }
+    .tile-proto.ssh { background: #14532d; color: #bbf7d0; }
+    .tile-proto.rdp { background: #4c1d95; color: #ddd6fe; }
     .tile-name { font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
-    .tile-size { font-size: 11px; color: var(--muted); margin-left: auto; font-family: ui-monospace, monospace; }
-    .tile-btn { padding: 2px 6px; font-size: 12px; line-height: 1.3; background: transparent; border-color: transparent; }
+    .tile-size { font-size: 10px; color: var(--muted); margin-left: auto; font-family: ui-monospace, monospace; padding-right: 2px; }
+    .tile-btn { padding: 2px 5px; font-size: 11px; line-height: 1.2; background: transparent; border-color: transparent; }
     .tile-btn:hover { background: #1e293b; border-color: var(--line-2); }
-    .tile-vo { font-size: 13px; }
-    .tile-body { position: relative; flex: 1; min-height: 0; background: #000; }
+    .tile-btn.active { background: #0c4a6e; border-color: #38bdf8; }
+    .tile-vo { font-size: 11px; }
+
+    .tile-tools {
+      flex: 0 0 auto; display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+      padding: 4px 6px; background: #0b1220; border-bottom: 1px solid var(--line);
+    }
+    .tile-tools button { padding: 2px 6px; font-size: 11px; }
+    .tile-tools-input {
+      flex: 1 1 90px; min-width: 70px; background: #020617; color: var(--text);
+      border: 1px solid var(--line-2); border-radius: 5px; padding: 2px 6px; font-size: 11px;
+    }
+
+    .tile-body { position: relative; flex: 1; min-height: 0; background: #000; overflow: hidden; }
     .tile-body canvas {
-      display: block; width: 100%; height: 100%; object-fit: contain; background: #000;
-      outline: none; cursor: default;
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      display: block; max-width: 100%; max-height: 100%; width: 100%; height: 100%;
+      object-fit: contain; background: #000; outline: none; cursor: default;
     }
     .tile.control .tile-body canvas { cursor: crosshair; }
+
+    /* Native chromeless Agent host stage */
+    .agent-host { position: absolute; inset: 0; background: #000; }
+    .agent-stage { position: relative; width: 100%; height: 100%; overflow: hidden; background: #000; }
+    .agent-media-wrap {
+      position: absolute; left: 50%; top: 50%; width: 100%; height: 100%;
+      transform: translate(-50%, -50%); display: flex; align-items: center; justify-content: center;
+    }
+    .agent-video, .agent-snap {
+      width: 100%; height: 100%; object-fit: contain; display: block;
+      user-select: none; pointer-events: none; background: #000;
+    }
+    .agent-snap { display: none; }
+    .agent-ime {
+      position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.001;
+      background: transparent; color: transparent; caret-color: transparent; border: 0; outline: 0;
+      resize: none; cursor: default; font-size: 16px; z-index: 2; touch-action: none;
+    }
+    .tile.control .agent-ime { cursor: crosshair; }
+    .agent-vcursor {
+      position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%;
+      border: 2px solid #38bdf8; background: rgba(56, 189, 248, .22);
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, .6); pointer-events: none; display: none; z-index: 4;
+    }
+    .agent-vcursor.drag { border-color: #22c55e; background: rgba(34, 197, 94, .3); }
+    .agent-banner {
+      position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+      padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: 600;
+      background: rgba(15, 23, 42, .92); border: 1px solid var(--line-2); color: var(--text);
+      pointer-events: none; z-index: 6; max-width: 92%; text-align: center;
+    }
+    .agent-banner.amber { background: rgba(120, 53, 15, .95); border-color: var(--warn); color: #fef3c7; }
+
+    /* SSH PTY */
+    .ssh-host { position: absolute; inset: 0; background: #020617; }
+    .ssh-term { position: relative; width: 100%; height: 100%; overflow-y: auto; padding: 7px 8px; background: #020617; color: #e2e8f0; cursor: text; }
+    .ssh-screen { margin: 0; font: 12.5px/16.5px ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans KR", monospace; white-space: pre; }
+    .ssh-screen .cur { background: #38bdf8; color: #020617; }
+    .ssh-ime { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; }
+
     .tile-msg {
-      position: absolute; inset: 0; display: flex; flex-direction: column; gap: 10px;
+      position: absolute; inset: 0; display: flex; flex-direction: column; gap: 8px;
       align-items: center; justify-content: center; text-align: center; padding: 12px;
-      background: rgba(2, 6, 23, .82); color: #f1f5f9; font-size: 13px;
+      background: rgba(2, 6, 23, .85); color: #f1f5f9; font-size: 12px; z-index: 7;
     }
     .tile-msg .msg-title { font-weight: 600; }
-    .tile-msg .msg-detail { font-size: 12px; color: var(--muted); }
+    .tile-msg .msg-detail { font-size: 11px; color: var(--muted); }
     .tile-resize {
-      position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize;
+      position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize;
       background: linear-gradient(135deg, transparent 50%, #64748b 50%, #64748b 62%, transparent 62%, transparent 74%, #64748b 74%, #64748b 86%, transparent 86%);
-      z-index: 5;
+      z-index: 8;
     }
     .tile.maximized .tile-resize { display: none; }
     .tile.vo-blocked .tile-body canvas { cursor: not-allowed; }
     .tile.vo-flash { animation: voflash .35s ease; }
     @keyframes voflash { 0% { box-shadow: 0 0 0 3px var(--warn); } 100% { box-shadow: 0 6px 22px rgba(0, 0, 0, .45); } }
-    .badge.ssh { background: #14532d; color: #bbf7d0; }
-    .badge.rdp { background: #4c1d95; color: #ddd6fe; }
-    .badge.stream { background: #0e7490; color: #cffafe; }
-    .side-head.sub { border-top: 1px solid var(--line); }
-    .stream-list { overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto; max-height: 44%; border-bottom: 1px solid var(--line); }
-    .conn-list { flex: 1; }
-    .stream-frame { display: block; width: 100%; height: 100%; border: 0; background: #000; }
-    .wall.dragging .stream-frame { pointer-events: none; }
-    .tile.stream { border-color: #0284c7; }
-    .sidebar.collapsed { display: none; }
-    .led-dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; display: inline-block; flex: 0 0 auto; }
-    .led-dot.on { background: var(--ok); }
-    .empty-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 10px; pointer-events: auto; }
-    .ssh-host { position: absolute; inset: 0; background: #020617; }
-    @media (max-width: 860px) {
-      .sidebar { position: absolute; left: 0; top: 0; bottom: 0; z-index: 1200; width: min(320px, 88vw); box-shadow: 12px 0 36px rgba(0, 0, 0, .65); }
-      .app { position: relative; }
-    }
-    .ssh-term { position: relative; width: 100%; height: 100%; overflow-y: auto; padding: 7px 8px; background: #020617; color: #e2e8f0; cursor: text; }
-    .ssh-screen { margin: 0; font: 12.5px/16.5px ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans KR", monospace; white-space: pre; }
-    .ssh-screen .cur { background: #38bdf8; color: #020617; }
-    .ssh-ime { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; }
-    .dialog textarea { background: #0b1220; color: #f8fafc; border: 1px solid var(--line-2); border-radius: 6px; padding: 8px 10px; font: 11px/1.4 ui-monospace, monospace; resize: vertical; }
-    .nav-link { text-decoration: none; background: #1e293b; color: #e2e8f0; border: 1px solid var(--line-2); border-radius: 6px; padding: 5px 10px; font-size: 12px; }
-    .nav-link:hover { border-color: var(--accent); }
 
     .dialog {
       background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2);
       border-radius: 10px; padding: 0; width: min(560px, 94vw); box-shadow: 0 24px 60px rgba(0, 0, 0, .6);
     }
     .dialog::backdrop { background: rgba(2, 6, 23, .7); }
-    .dialog form { padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
-    .dialog h2 { margin: 0 0 4px; font-size: 17px; }
-    .dialog label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #cbd5e1; }
-    .dialog label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 13px; }
+    .dialog form { padding: 18px 20px; display: flex; flex-direction: column; gap: 11px; }
+    .dialog h2 { margin: 0 0 2px; font-size: 16px; }
+    .dialog label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #cbd5e1; }
+    .dialog label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 12px; }
     .dialog label.check input { width: auto; }
-    .dialog input:not([type=checkbox]), .dialog select { background: #0b1220; padding: 8px 10px; }
+    .dialog input:not([type=checkbox]), .dialog select, .dialog textarea { background: #0b1220; padding: 7px 9px; }
+    .dialog textarea { font: 11px/1.4 ui-monospace, monospace; resize: vertical; }
     .dialog .row { display: flex; gap: 10px; }
     .dialog .grow { flex: 1; min-width: 0; }
     .dialog .port { width: 110px; flex: 0 0 110px; }
     .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
     .error { color: #fca5a5; margin: 0; font-size: 12px; }
+
+    @media (max-width: 860px) {
+      .sidebar { position: absolute; left: 0; top: 0; bottom: 0; z-index: 1200; width: min(310px, 88vw); box-shadow: 12px 0 36px rgba(0, 0, 0, .65); }
+    }
   </style>
 </head>
 <body>
@@ -191,26 +258,40 @@
     <button type="button" id="btn-toggle-sidebar" title="호스트 목록 열기/닫기">☰ 목록</button>
     <div class="brand"><strong>KeyHelm</strong><span>통합 원격 제어</span></div>
     <div class="group presets" role="group" aria-label="레이아웃 프리셋">
+      <button type="button" data-preset="auto" title="가로·세로 화면 비율을 자동 감지해 최적 배치">✨ 자동 맞춤</button>
       <button type="button" data-preset="1x1" title="1×1 격자">1×1</button>
       <button type="button" data-preset="2x2" title="2×2 격자">2×2</button>
       <button type="button" data-preset="3x3" title="3×3 격자">3×3</button>
-      <button type="button" data-preset="free" title="자유 배치 — 타일 드래그 이동 · 모서리 리사이즈">자유 배치</button>
+      <button type="button" data-preset="cols" title="모든 타일을 세로 전체 높이 열로 배치 (키오스크 최적)">세로열</button>
+      <button type="button" data-preset="free" title="자유 배치 — 드래그 이동 · 모서리 리사이즈">자유 배치</button>
     </div>
     <button type="button" id="btn-global-viewonly" class="global-vo" title="모든 타일의 뷰온리(읽기 전용) 일괄 전환">👁️ 전체 읽기 전용</button>
+    <button type="button" id="btn-close-all" title="열린 모든 타일 닫기">모두 닫기</button>
     <button type="button" id="btn-add-connection" class="primary">+ 연결 추가</button>
     <span id="top-status" class="top-status"></span>
   </header>
 
   <div class="app">
     <aside class="sidebar" id="sidebar">
-      <div class="side-head"><span>⚡ 실시간 화면 (WebRTC · 미러)</span><span id="stream-count" class="count">0</span></div>
-      <div id="stream-list" class="stream-list"></div>
-      <div class="side-head sub"><span>원격 연결 (VNC · SSH · RDP)</span><span id="conn-count" class="count">0</span></div>
+      <div class="side-head">
+        <div class="side-head-left"><span>원격 호스트</span><span id="conn-count" class="count">0</span></div>
+        <button type="button" id="btn-open-all" style="padding:3px 7px;font-size:11px" title="필터된 호스트 모두 열기">전체 열기</button>
+      </div>
+      <div class="side-controls">
+        <input type="search" id="conn-search" class="side-search" placeholder="이름 · 주소 · 그룹 검색" autocomplete="off" />
+        <div class="filter-row" id="proto-filters">
+          <button type="button" class="chip active" data-filter="all">전체</button>
+          <button type="button" class="chip" data-filter="agent">AGENT</button>
+          <button type="button" class="chip" data-filter="vnc">VNC</button>
+          <button type="button" class="chip" data-filter="ssh">SSH</button>
+          <button type="button" class="chip" data-filter="rdp">RDP</button>
+        </div>
+      </div>
       <div id="conn-list" class="conn-list"></div>
       <div id="empty-connections" class="empty-side" hidden>
         <div class="empty-icon">🖥️</div>
-        <p><b>등록된 원격 연결이 없습니다</b></p>
-        <p class="muted">VNC · SSH · RDP 주소와 인증 정보를 입력해<br />첫 연결을 추가하세요.</p>
+        <p><b>표시할 원격 호스트가 없습니다</b></p>
+        <p class="muted">검색/필터를 변경하거나<br />+ 연결 추가로 VNC · SSH · RDP를 등록하세요.</p>
         <button type="button" id="btn-empty-add" class="primary">+ 연결 추가</button>
       </div>
     </aside>
@@ -219,9 +300,9 @@
       <div id="wall-empty" class="wall-empty" hidden>
         <div class="empty-icon">🧩</div>
         <p><b>통합 원격 제어 월이 비어 있습니다</b></p>
-        <p class="muted">왼쪽에서 실시간 화면(M1 · Ubuntu · Windows)과 VNC · SSH · RDP 연결을<br />함께 열어 한 화면에서 관리하세요.</p>
+        <p class="muted">가로(PC·Mac·Ubuntu)와 세로(키오스크) 화면을 함께 열어도<br />✨ 자동 맞춤이 비율에 맞게 최적 배치합니다.</p>
         <div class="empty-actions">
-          <button type="button" id="btn-open-all-streams" class="primary">⚡ 실시간 호스트 모두 열기</button>
+          <button type="button" id="btn-open-all-empty" class="primary">✨ 전체 호스트 열기</button>
           <button type="button" id="btn-wall-add">+ 연결 추가</button>
         </div>
       </div>

@@ -1,24 +1,25 @@
-// KeyHelm 통합 원격 콘솔 — VNC · SSH · RDP 연결 관리 + 다중 화면 자유 레이아웃 월 + 뷰온리 제어.
+// KeyHelm 통합 원격 제어 콘솔 — AGENT(WebRTC/릴레이) · VNC · SSH · RDP 단일 모델 + 비율 자동 맞춤 + 회전.
 // 외부 의존성 없음.
 import { RfbClient, keysymForEvent, RFB_BUTTON } from './rfb_client.js';
 import { SshTermClient } from './ssh_term.js';
+import { AgentStreamClient } from './stream_tile.js';
 
 const BASE = location.pathname.startsWith('/remote') ? '/remote' : '';
+const STORAGE_KEY = 'keyhelm.wall.v2';
+const DIMS_CACHE_KEY = 'keyhelm.dims.v1';
 const DEFAULT_PORTS = { vnc: 5900, ssh: 22, rdp: 3389 };
-
-const STORAGE_KEY = 'keyhelm.wall.v1';
-const DEFAULT_WALL = () => ({ preset: '2x2', tiles: [], z: 1, maxTileId: null });
+const DEFAULT_WALL = () => ({ preset: 'auto', tiles: [], z: 1, maxTileId: null });
+const BAR_H = 30;
 
 const $ = (sel, root = document) => root.querySelector(sel);
 
 const wallEl = $('#wall');
 const wallEmptyEl = $('#wall-empty');
 const sidebarEl = $('#sidebar');
-const streamListEl = $('#stream-list');
-const streamCountEl = $('#stream-count');
 const connListEl = $('#conn-list');
 const connCountEl = $('#conn-count');
 const emptyConnEl = $('#empty-connections');
+const searchInputEl = $('#conn-search');
 const topStatusEl = $('#top-status');
 const globalVoBtn = $('#btn-global-viewonly');
 const dialogEl = $('#conn-dialog');
@@ -28,11 +29,30 @@ const field = (name) => formEl.elements.namedItem(name);
 
 let connections = [];
 let streamHosts = [];
+let activeFilter = 'all';
+let searchQuery = '';
 let wallState = DEFAULT_WALL();
 const tiles = new Map(); // tileId -> runtime
 let editingId = null;
 let serverSaveTimer = null;
 let statusTimer = null;
+let resizeRelayoutTimer = null;
+
+// Cached last-known framebuffer dims per hostKey so portrait kiosks open upright immediately
+let dimsCache = (() => {
+  try { return JSON.parse(localStorage.getItem(DIMS_CACHE_KEY) || '{}') || {}; } catch { return {}; }
+})();
+
+function saveDimsCache(key, w, h) {
+  if (!key || !w || !h) return;
+  dimsCache[key] = { w: Number(w), h: Number(h) };
+  try { localStorage.setItem(DIMS_CACHE_KEY, JSON.stringify(dimsCache)); } catch {}
+}
+
+function parseDimsString(str) {
+  const m = /^(\d{2,5})x(\d{2,5})$/i.exec(String(str || '').trim());
+  return m ? { w: Number(m[1]), h: Number(m[2]) } : null;
+}
 
 // ---------------------------------------------------------------- utilities
 
@@ -64,7 +84,7 @@ function errorLabel(code, message) {
   switch (code) {
     case 'authentication_failed': return '인증 실패 — 암호를 확인하세요';
     case 'password_required': return '암호 필요 — 연결 수정에서 암호를 입력하세요';
-    case 'ECONNREFUSED': return '대상 VNC 서버에 연결할 수 없습니다 (연결 거부)';
+    case 'ECONNREFUSED': return '대상 서버에 연결할 수 없습니다 (연결 거부)';
     case 'ENOTFOUND': return '호스트를 찾을 수 없습니다';
     case 'EHOSTUNREACH': case 'ENETUNREACH': return '대상 호스트에 도달할 수 없습니다';
     case 'connect_timeout': case 'upstream_timeout': return '연결 시간 초과 — 대상 서버 응답 없음';
@@ -80,7 +100,72 @@ function errorLabel(code, message) {
   }
 }
 
-// ---------------------------------------------------------------- connections
+// ---------------------------------------------------------------- unified host model
+
+function buildUnifiedHosts() {
+  const out = [];
+  for (const h of streamHosts) {
+    const online = h.status ? h.status === 'online' : (h.online !== false);
+    const key = `agent:${h.nodeId}`;
+    const parsed = parseDimsString(h.resolution);
+    if (parsed) saveDimsCache(key, parsed.w, parsed.h);
+    const dims = parsed || dimsCache[key] || null;
+    out.push({
+      key,
+      kind: 'agent',
+      nodeId: h.nodeId,
+      name: h.label || h.nodeId,
+      online,
+      os: h.os || 'host',
+      fps: h.fps || null,
+      mode: h.mode || '',
+      resolution: h.resolution || (dims ? `${dims.w}×${dims.h}` : ''),
+      dims,
+      screenCaptureReady: Boolean(h.screenCaptureReady),
+      accessibilityReady: Boolean(h.accessibilityReady),
+      raw: h,
+      searchText: `${h.label || ''} ${h.nodeId || ''} ${h.os || ''} agent webrtc`.toLowerCase(),
+    });
+  }
+  for (const c of connections) {
+    const proto = (c.protocol || 'vnc').toLowerCase();
+    const dims = dimsCache[c.id] || null;
+    out.push({
+      key: c.id,
+      kind: proto,
+      id: c.id,
+      name: c.name || `${c.host}:${c.port}`,
+      host: c.host,
+      port: c.port,
+      username: c.username || '',
+      group: c.group || '',
+      note: c.note || '',
+      viewOnly: c.viewOnly !== false,
+      hasPassword: Boolean(c.hasPassword),
+      hasPrivateKey: Boolean(c.hasPrivateKey),
+      dims,
+      raw: c,
+      searchText: `${c.name || ''} ${c.host || ''} ${c.port || ''} ${c.username || ''} ${c.group || ''} ${c.note || ''} ${proto}`.toLowerCase(),
+    });
+  }
+  return out;
+}
+
+function getFilteredHosts() {
+  const q = searchQuery.trim().toLowerCase();
+  return buildUnifiedHosts().filter((h) => {
+    if (activeFilter !== 'all' && h.kind !== activeFilter) return false;
+    if (q && !h.searchText.includes(q)) return false;
+    return true;
+  });
+}
+
+function findTileByConnectionKey(key) {
+  for (const rt of tiles.values()) {
+    if (rt.state.connectionId === key) return rt;
+  }
+  return null;
+}
 
 async function loadStreams() {
   try {
@@ -89,95 +174,7 @@ async function loadStreams() {
   } catch {
     streamHosts = [];
   }
-  renderStreams();
-}
-
-function renderStreams() {
-  if (!streamListEl || !streamCountEl) return;
-  streamCountEl.textContent = String(streamHosts.length);
-  streamListEl.innerHTML = '';
-  if (!streamHosts.length) {
-    const empty = document.createElement('div');
-    empty.className = 'muted';
-    empty.style.cssText = 'font-size:12px;padding:6px 4px;';
-    empty.textContent = '등록된 실시간 호스트 없음';
-    streamListEl.appendChild(empty);
-    return;
-  }
-  for (const h of streamHosts) {
-    const online = h.status ? h.status === 'online' : (h.online !== false);
-    const item = document.createElement('div');
-    item.className = 'conn-item';
-    item.dataset.streamId = h.nodeId;
-
-    const nameRow = document.createElement('div');
-    nameRow.className = 'conn-name';
-    const dot = document.createElement('span');
-    dot.className = `led-dot${online ? ' on' : ''}`;
-    nameRow.appendChild(dot);
-    const nameSpan = document.createElement('span');
-    nameSpan.textContent = h.label || h.nodeId;
-    nameRow.appendChild(nameSpan);
-    const badge = document.createElement('span');
-    badge.className = 'badge stream';
-    badge.textContent = h.mode === 'webrtc-avfoundation' ? `${h.fps || 30}FPS` : 'LIVE';
-    nameRow.appendChild(badge);
-
-    const meta = document.createElement('div');
-    meta.className = 'conn-meta';
-    meta.textContent = `${h.os || 'host'} · ${h.resolution || '-'} · SC:${h.screenCaptureReady ? 'OK' : 'X'} AX:${h.accessibilityReady ? 'OK' : 'X'}`;
-
-    const actions = document.createElement('div');
-    actions.className = 'conn-actions';
-    const openBtn = document.createElement('button');
-    openBtn.type = 'button';
-    openBtn.className = 'primary';
-    openBtn.textContent = '열기';
-    openBtn.addEventListener('click', () => openStreamHost(h));
-    const pop = document.createElement('a');
-    pop.href = `${BASE}/stream?nodeId=${encodeURIComponent(h.nodeId)}&autoconnect=1`;
-    pop.target = '_blank';
-    pop.rel = 'noopener';
-    pop.className = 'nav-link';
-    pop.style.cssText = 'padding:3px 8px;font-size:11px;';
-    pop.textContent = '새 창';
-    actions.append(openBtn, pop);
-
-    item.append(nameRow, meta, actions);
-    streamListEl.appendChild(item);
-  }
-}
-
-function openStreamHost(h) {
-  if (!h) return;
-  const key = `stream:${h.nodeId}`;
-  const existing = [...tiles.values()].find((rt) => rt.state.connectionId === key);
-  if (existing) {
-    existing.state.z = ++wallState.z;
-    existing.el.style.zIndex = String(existing.state.z);
-    topStatus(`이미 열려 있음: ${h.label || h.nodeId}`);
-    return;
-  }
-  const n = wallState.tiles.length;
-  const state = {
-    id: `t_${Math.random().toString(36).slice(2, 9)}`,
-    connectionId: key,
-    x: Math.min(0.5, 0.05 + (n % 5) * 0.04),
-    y: Math.min(0.5, 0.05 + (n % 5) * 0.04),
-    w: 0.48,
-    h: 0.48,
-    viewOnly: true,
-    z: ++wallState.z,
-  };
-  wallState.tiles.push(state);
-  if (wallState.preset !== 'free') applyGridPositions();
-  createTileEl(state, { id: key, name: h.label || h.nodeId, protocol: 'stream', host: h.nodeId, port: 0, nodeId: h.nodeId, os: h.os, fps: h.fps });
-  applyAllTileGeometry();
-  saveLayoutLocal();
-}
-
-function openAllStreams() {
-  for (const h of streamHosts) openStreamHost(h);
+  renderHosts();
 }
 
 async function loadConnections() {
@@ -188,91 +185,122 @@ async function loadConnections() {
     connections = [];
     topStatus(`연결 목록을 불러오지 못했습니다: ${e.message}`);
   }
-  renderConnections();
+  renderHosts();
 }
 
-function renderConnections() {
-  connCountEl.textContent = String(connections.length);
+function renderHosts() {
+  const list = getFilteredHosts();
+  connCountEl.textContent = String(list.length);
   connListEl.innerHTML = '';
-  emptyConnEl.hidden = connections.length > 0;
-  connListEl.hidden = connections.length === 0;
+  emptyConnEl.hidden = list.length > 0;
+  connListEl.hidden = list.length === 0;
 
-  for (const conn of connections) {
+  for (const h of list) {
+    const openRt = findTileByConnectionKey(h.key);
     const item = document.createElement('div');
-    item.className = 'conn-item';
-    item.dataset.id = conn.id;
+    item.className = `conn-item${openRt ? ' is-open' : ''}`;
+    item.dataset.id = h.key;
 
     const nameRow = document.createElement('div');
     nameRow.className = 'conn-name';
+    const dot = document.createElement('span');
+    dot.className = `led-dot${h.kind === 'agent' ? (h.online ? ' on' : '') : (openRt?.status === 'connected' ? ' on' : '')}`;
+    nameRow.appendChild(dot);
+
     const nameSpan = document.createElement('span');
-    nameSpan.textContent = conn.name || `${conn.host}:${conn.port}`;
+    nameSpan.textContent = h.name;
     nameRow.appendChild(nameSpan);
+
     const badge = document.createElement('span');
-    const proto = (conn.protocol || 'vnc').toLowerCase();
-    badge.className = `badge ${proto}`;
-    badge.textContent = proto.toUpperCase();
+    badge.className = `badge ${h.kind}`;
+    badge.textContent = h.kind === 'agent' ? (h.mode === 'webrtc-avfoundation' ? `AGENT ${h.fps || 30}FPS` : 'AGENT') : h.kind.toUpperCase();
     nameRow.appendChild(badge);
+
+    if (h.dims && h.dims.h > h.dims.w) {
+      const ob = document.createElement('span');
+      ob.className = 'badge orient';
+      ob.textContent = '📱 세로';
+      nameRow.appendChild(ob);
+    }
 
     const addr = document.createElement('div');
     addr.className = 'conn-addr';
-    addr.textContent = `${conn.username ? `${conn.username}@` : ''}${conn.host}:${conn.port}`;
+    addr.textContent = h.kind === 'agent'
+      ? `${h.os} · ${h.resolution || '-'} · SC:${h.screenCaptureReady ? 'OK' : 'X'} AX:${h.accessibilityReady ? 'OK' : 'X'}`
+      : `${h.username ? `${h.username}@` : ''}${h.host}:${h.port}`;
 
     const meta = document.createElement('div');
     meta.className = 'conn-meta';
-    if (proto !== 'ssh') {
-      const voSpan = document.createElement('span');
-      voSpan.textContent = conn.viewOnly ? '👁️ 기본 읽기 전용' : '🖱️ 기본 제어 가능';
-      meta.appendChild(voSpan);
-    }
-    const authSpan = document.createElement('span');
-    authSpan.textContent = conn.hasPrivateKey
-      ? '🗝️ 개인키 저장됨'
-      : (conn.hasPassword ? '🔒 암호 저장됨' : '인증 정보 없음');
-    meta.appendChild(authSpan);
-    if (conn.group) {
-      const g = document.createElement('span');
-      g.textContent = `📁 ${conn.group}`;
-      meta.appendChild(g);
-    }
-    if (conn.note) {
-      const n = document.createElement('span');
-      n.textContent = `📝 ${conn.note}`;
-      meta.appendChild(n);
+    if (h.kind !== 'agent') {
+      if (h.kind !== 'ssh') {
+        const voSpan = document.createElement('span');
+        voSpan.textContent = h.viewOnly ? '👁️ 읽기 전용' : '🖱️ 제어 가능';
+        meta.appendChild(voSpan);
+      }
+      const authSpan = document.createElement('span');
+      authSpan.textContent = h.hasPrivateKey ? '🗝️ 개인키' : (h.hasPassword ? '🔒 암호' : '인증 없음');
+      meta.appendChild(authSpan);
+      if (h.group) {
+        const g = document.createElement('span');
+        g.textContent = `📁 ${h.group}`;
+        meta.appendChild(g);
+      }
+      if (h.note) {
+        const n = document.createElement('span');
+        n.textContent = `📝 ${h.note}`;
+        meta.appendChild(n);
+      }
     }
 
     const actions = document.createElement('div');
     actions.className = 'conn-actions';
     const openBtn = document.createElement('button');
     openBtn.type = 'button';
-    openBtn.className = 'primary';
-    openBtn.textContent = '열기';
-    openBtn.title = '관제 월에 이 연결을 타일로 엽니다';
-    openBtn.addEventListener('click', () => openConnection(conn));
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.textContent = '수정';
-    editBtn.addEventListener('click', () => openDialog(conn));
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.className = 'danger';
-    delBtn.textContent = '삭제';
-    delBtn.addEventListener('click', () => deleteConnection(conn));
-    actions.append(openBtn, editBtn, delBtn);
-    if (proto === 'rdp') {
-      const rdpDl = document.createElement('a');
-      rdpDl.href = `${BASE}/api/connections/${encodeURIComponent(conn.id)}/rdp-file`;
-      rdpDl.className = 'nav-link';
-      rdpDl.style.padding = '3px 7px';
-      rdpDl.style.fontSize = '11px';
-      rdpDl.textContent = '.rdp';
-      rdpDl.title = '로컬 Windows/Mac RDP 클라이언트 파일 다운로드';
-      actions.appendChild(rdpDl);
+    openBtn.className = openRt ? '' : 'primary';
+    openBtn.textContent = openRt ? '닫기' : '열기';
+    openBtn.addEventListener('click', () => {
+      if (openRt) closeTile(openRt.id);
+      else openHost(h);
+    });
+    actions.appendChild(openBtn);
+
+    if (h.kind === 'agent') {
+      const pop = document.createElement('a');
+      pop.href = `${BASE}/stream?nodeId=${encodeURIComponent(h.nodeId)}&autoconnect=1`;
+      pop.target = '_blank';
+      pop.rel = 'noopener';
+      pop.className = 'nav-link';
+      pop.textContent = '단독 창';
+      actions.appendChild(pop);
+    } else {
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.textContent = '수정';
+      editBtn.addEventListener('click', () => openDialog(h.raw));
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'danger';
+      delBtn.textContent = '삭제';
+      delBtn.addEventListener('click', () => deleteConnection(h.raw));
+      actions.append(editBtn, delBtn);
+      if (h.kind === 'rdp') {
+        const rdpDl = document.createElement('a');
+        rdpDl.href = `${BASE}/api/connections/${encodeURIComponent(h.id)}/rdp-file`;
+        rdpDl.className = 'nav-link';
+        rdpDl.textContent = '.rdp';
+        rdpDl.title = '로컬 Windows/Mac RDP 클라이언트 파일 다운로드';
+        actions.appendChild(rdpDl);
+      }
     }
 
-    item.append(nameRow, addr, meta, actions);
+    item.append(nameRow, addr);
+    if (meta.childNodes.length) item.appendChild(meta);
+    item.appendChild(actions);
     connListEl.appendChild(item);
   }
 }
+
+// ---------------------------------------------------------------- connection dialog
 
 function syncDialogFields(isEdit = false, conn = null) {
   const proto = (field('protocol').value || 'vnc').toLowerCase();
@@ -362,7 +390,6 @@ async function submitDialog(ev) {
     dialogEl.close();
     await loadConnections();
     topStatus(editingId ? `연결 수정됨: ${saved.name}` : `연결 추가됨: ${saved.name}`);
-    // 적용 대상 타일이 있으면 새 설정으로 재연결
     if (editingId) {
       for (const rt of tiles.values()) {
         if (rt.state.connectionId === saved.id) {
@@ -396,7 +423,7 @@ async function deleteConnection(conn) {
   }
 }
 
-// ---------------------------------------------------------------- layout persistence
+// ---------------------------------------------------------------- layout persistence & smart aspect layout
 
 function saveLayoutLocal() {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ wall: wallState })); } catch {}
@@ -409,8 +436,8 @@ function saveLayoutLocal() {
 function sanitizeLoadedWall(wall) {
   const out = DEFAULT_WALL();
   if (!wall || typeof wall !== 'object') return out;
-  const presets = new Set(['1x1', '2x2', '3x3', 'free']);
-  out.preset = presets.has(wall.preset) ? wall.preset : 'free';
+  const presets = new Set(['auto', '1x1', '2x2', '3x3', 'cols', 'free']);
+  out.preset = presets.has(wall.preset) ? wall.preset : 'auto';
   out.z = Number.isFinite(Number(wall.z)) ? Number(wall.z) : 1;
   out.maxTileId = typeof wall.maxTileId === 'string' ? wall.maxTileId : null;
   const seen = new Set();
@@ -425,11 +452,17 @@ function sanitizeLoadedWall(wall) {
     const y = clamp(t.y, 0, 1, 0.05);
     const w = clamp(t.w, 0.05, 1 - x, 0.45);
     const h = clamp(t.h, 0.05, 1 - y, 0.45);
+    const rot = [0, 90, 180, 270].includes(Number(t.rotation)) ? Number(t.rotation) : 0;
+    const cid = t.connectionId.startsWith('stream:') ? `agent:${t.connectionId.slice(7)}` : t.connectionId;
+    const cached = dimsCache[cid];
     out.tiles.push({
       id: t.id,
-      connectionId: t.connectionId,
+      connectionId: cid,
       x, y, w, h,
       viewOnly: t.viewOnly !== false,
+      rotation: rot,
+      mediaW: Number(t.mediaW) || cached?.w || 0,
+      mediaH: Number(t.mediaH) || cached?.h || 0,
       z: Number.isFinite(Number(t.z)) ? Number(t.z) : (++out.z),
     });
   }
@@ -444,14 +477,110 @@ async function loadLayout() {
   } catch {}
   if (!wall) {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('keyhelm.wall.v1');
       if (raw) wall = JSON.parse(raw)?.wall;
     } catch {}
   }
   wallState = sanitizeLoadedWall(wall);
 }
 
-// ---------------------------------------------------------------- wall geometry
+function getEffectiveAspect(t) {
+  const mw = Number(t.mediaW) || dimsCache[t.connectionId]?.w || 0;
+  const mh = Number(t.mediaH) || dimsCache[t.connectionId]?.h || 0;
+  if (!mw || !mh) return 16 / 9;
+  const rot = Number(t.rotation) || 0;
+  return (rot === 90 || rot === 270) ? (mh / mw) : (mw / mh);
+}
+
+function pickBestGrid(count, zoneW, zoneH, targetAspect) {
+  let bestCols = 1;
+  let bestRows = count;
+  let bestArea = -1;
+  for (let cols = 1; cols <= count; cols += 1) {
+    const rows = Math.ceil(count / cols);
+    const cellW = zoneW / cols;
+    const cellH = Math.max(40, zoneH / rows - BAR_H);
+    const drawW = Math.min(cellW, cellH * targetAspect);
+    const drawH = drawW / targetAspect;
+    const area = drawW * drawH;
+    if (area > bestArea) {
+      bestArea = area;
+      bestCols = cols;
+      bestRows = rows;
+    }
+  }
+  return { cols: bestCols, rows: bestRows };
+}
+
+function applySmartAutoLayout() {
+  const n = wallState.tiles.length;
+  if (!n) return;
+  const wallW = wallEl.clientWidth || window.innerWidth - 300 || 1280;
+  const wallH = wallEl.clientHeight || window.innerHeight - 50 || 780;
+
+  const portraits = [];
+  const landscapes = [];
+  for (const t of wallState.tiles) {
+    const asp = getEffectiveAspect(t);
+    if (asp < 0.85) portraits.push({ t, asp });
+    else landscapes.push({ t, asp });
+  }
+
+  if (portraits.length > 0 && landscapes.length > 0) {
+    const pRows = portraits.length >= 4 ? 2 : 1;
+    const pCols = Math.ceil(portraits.length / pRows);
+    const avgPAsp = portraits.reduce((s, p) => s + p.asp, 0) / portraits.length;
+    const idealColW = ((wallH / pRows - BAR_H) * avgPAsp) / Math.max(1, wallW);
+    const pZoneW = Math.max(0.22, Math.min(0.56, idealColW * pCols));
+    const lZoneW = 1 - pZoneW;
+
+    const avgLAsp = landscapes.reduce((s, l) => s + l.asp, 0) / landscapes.length;
+    const lGrid = pickBestGrid(landscapes.length, wallW * lZoneW, wallH, avgLAsp);
+    const lw = lZoneW / lGrid.cols;
+    const lh = 1 / lGrid.rows;
+    landscapes.forEach((item, i) => {
+      item.t.x = (i % lGrid.cols) * lw;
+      item.t.y = Math.floor(i / lGrid.cols) * lh;
+      item.t.w = lw;
+      item.t.h = lh;
+    });
+
+    const pw = pZoneW / pCols;
+    const ph = 1 / pRows;
+    portraits.forEach((item, i) => {
+      item.t.x = lZoneW + (i % pCols) * pw;
+      item.t.y = Math.floor(i / pCols) * ph;
+      item.t.w = pw;
+      item.t.h = ph;
+    });
+    return;
+  }
+
+  if (portraits.length > 0) {
+    const pRows = portraits.length >= 5 ? 2 : 1;
+    const pCols = Math.ceil(portraits.length / pRows);
+    const pw = 1 / pCols;
+    const ph = 1 / pRows;
+    portraits.forEach((item, i) => {
+      item.t.x = (i % pCols) * pw;
+      item.t.y = Math.floor(i / pCols) * ph;
+      item.t.w = pw;
+      item.t.h = ph;
+    });
+    return;
+  }
+
+  const avgLAsp = landscapes.reduce((s, l) => s + l.asp, 0) / Math.max(1, landscapes.length);
+  const grid = pickBestGrid(landscapes.length, wallW, wallH, avgLAsp);
+  const cw = 1 / grid.cols;
+  const ch = 1 / grid.rows;
+  landscapes.forEach((item, i) => {
+    item.t.x = (i % grid.cols) * cw;
+    item.t.y = Math.floor(i / grid.cols) * ch;
+    item.t.w = cw;
+    item.t.h = ch;
+  });
+}
 
 function updatePresetButtons() {
   document.querySelectorAll('[data-preset]').forEach((btn) => {
@@ -462,6 +591,17 @@ function updatePresetButtons() {
 function applyGridPositions() {
   const n = wallState.tiles.length;
   if (!n) return;
+  if (wallState.preset === 'auto') {
+    applySmartAutoLayout();
+    return;
+  }
+  if (wallState.preset === 'cols') {
+    const cw = 1 / n;
+    wallState.tiles.forEach((t, i) => {
+      t.x = i * cw; t.y = 0; t.w = cw; t.h = 1;
+    });
+    return;
+  }
   const cols = Number(String(wallState.preset)[0]) || 1;
   const rows = Math.max(cols, Math.ceil(n / cols));
   const cw = 1 / cols;
@@ -472,6 +612,26 @@ function applyGridPositions() {
     t.w = cw;
     t.h = ch;
   });
+}
+
+function applyCanvasRotation(rt) {
+  const rot = Number(rt.state.rotation) || 0;
+  const body = rt.el.querySelector('.tile-body');
+  const bw = body?.clientWidth || rt.el.clientWidth || 1;
+  const bh = body?.clientHeight || (rt.el.clientHeight - BAR_H) || 1;
+  if (rot === 90 || rot === 270) {
+    rt.canvas.style.width = `${bh}px`;
+    rt.canvas.style.height = `${bw}px`;
+    rt.canvas.style.transform = `translate(-50%, -50%) rotate(${rot}deg)`;
+  } else if (rot === 180) {
+    rt.canvas.style.width = '100%';
+    rt.canvas.style.height = '100%';
+    rt.canvas.style.transform = 'translate(-50%, -50%) rotate(180deg)';
+  } else {
+    rt.canvas.style.width = '100%';
+    rt.canvas.style.height = '100%';
+    rt.canvas.style.transform = 'translate(-50%, -50%)';
+  }
 }
 
 function applyAllTileGeometry() {
@@ -488,6 +648,7 @@ function applyAllTileGeometry() {
     }
     rt.el.style.zIndex = String(maximized ? 1000 : (t.z || 1));
     renderTileHeader(rt, t);
+    if (rt.kind === 'vnc' || rt.kind === 'rdp') applyCanvasRotation(rt);
   }
   wallEmptyEl.hidden = wallState.tiles.length > 0;
   updateGlobalViewOnlyButton();
@@ -495,58 +656,160 @@ function applyAllTileGeometry() {
 
 function setPreset(preset) {
   wallState.preset = preset;
-  if (preset === 'free') {
-    // 현재 배치를 그대로 유지한 채 자유 편집 모드로 전환
-  } else {
+  if (preset !== 'free') {
     wallState.maxTileId = null;
     applyGridPositions();
   }
   updatePresetButtons();
   applyAllTileGeometry();
   saveLayoutLocal();
-  topStatus(preset === 'free' ? '자유 배치 — 제목줄을 드래그해 이동, 모서리를 끌어 크기 조절' : `레이아웃 프리셋: ${preset.replace('x', '×')}`);
+  const labels = {
+    auto: '✨ 자동 맞춤 — 가로·세로(키오스크) 비율을 자동 감지해 배치했습니다',
+    cols: '세로열 — 키오스크 전체 높이 비교 배치',
+    free: '자유 배치 — 제목줄 드래그 이동, 모서리 크기 조절',
+  };
+  topStatus(labels[preset] || `레이아웃 프리셋: ${preset.replace('x', '×')}`);
+}
+
+function fitTileToAspect(rt) {
+  const asp = getEffectiveAspect(rt.state);
+  const wallW = wallEl.clientWidth || 1280;
+  const wallH = wallEl.clientHeight || 720;
+  if (wallState.preset !== 'free') {
+    wallState.preset = 'free';
+    updatePresetButtons();
+  }
+  const curH = rt.state.h * wallH;
+  const mediaH = Math.max(120, curH - BAR_H);
+  const idealW = mediaH * asp;
+  let nw = Math.max(180 / wallW, Math.min(1, idealW / wallW));
+  let nh = rt.state.h;
+  if (nw > 1 - rt.state.x) rt.state.x = Math.max(0, 1 - nw);
+  if (nh > 1 - rt.state.y) rt.state.y = Math.max(0, 1 - nh);
+  rt.state.w = nw;
+  rt.state.h = nh;
+  applyAllTileGeometry();
+  saveLayoutLocal();
+  topStatus(`비율 맞춤 적용 (${asp < 0.85 ? '세로' : '가로'} ${asp.toFixed(2)}:1)`);
 }
 
 // ---------------------------------------------------------------- tile runtime
 
 function renderTileHeader(rt, t) {
-  const conn = rt.conn;
+  const kind = rt.kind;
   const nameEl = rt.el.querySelector('.tile-name');
-  nameEl.textContent = conn ? `${conn.name || conn.host}` : '(삭제된 연결)';
-  nameEl.title = conn ? `${conn.host}:${conn.port}` : '';
+  nameEl.textContent = rt.conn ? (rt.conn.label || rt.conn.name || rt.conn.host || rt.conn.nodeId) : '(삭제된 연결)';
+  const protoEl = rt.el.querySelector('.tile-proto');
+  if (protoEl) {
+    protoEl.className = `tile-proto ${kind}`;
+    protoEl.textContent = kind.toUpperCase();
+  }
   const voBtn = rt.el.querySelector('.tile-vo');
-  voBtn.textContent = t.viewOnly ? '👁️ 읽기 전용' : '🖱️ 제어 가능';
-  voBtn.title = t.viewOnly ? '읽기 전용 — 클릭하면 제어 허용으로 전환' : '제어 가능 — 클릭하면 읽기 전용으로 전환';
-  rt.el.classList.toggle('view-only', t.viewOnly);
-  rt.el.classList.toggle('control', !t.viewOnly);
-  rt.el.classList.toggle('vo-blocked', t.viewOnly);
+  if (voBtn) {
+    voBtn.hidden = (kind === 'ssh');
+    voBtn.textContent = t.viewOnly ? '👁️ 읽기 전용' : '🖱️ 제어 가능';
+    voBtn.title = t.viewOnly ? '읽기 전용 — 클릭하면 제어 허용으로 전환' : '제어 가능 — 클릭하면 읽기 전용으로 전환';
+  }
+  const showDisplayTools = kind !== 'ssh';
+  for (const sel of ['.tile-tools-btn', '.tile-rot', '.tile-fit']) {
+    const b = rt.el.querySelector(sel);
+    if (b) b.hidden = !showDisplayTools;
+  }
+  rt.el.classList.toggle('view-only', kind !== 'ssh' && t.viewOnly);
+  rt.el.classList.toggle('control', kind === 'ssh' || !t.viewOnly);
+  rt.el.classList.toggle('vo-blocked', kind !== 'ssh' && t.viewOnly);
 }
 
-function createTileEl(state, conn, opts = {}) {
+function buildQuickToolsBar(rt) {
+  const bar = rt.el.querySelector('.tile-tools');
+  bar.innerHTML = '';
+  if (rt.kind === 'agent') {
+    const modeBtn = document.createElement('button');
+    modeBtn.type = 'button';
+    modeBtn.textContent = rt.client?.inputMode === 'touch' ? '👆 터치' : '🖱️ 마우스';
+    modeBtn.onclick = () => {
+      const m = rt.client?.toggleInputMode?.();
+      modeBtn.textContent = m === 'touch' ? '👆 터치' : '🖱️ 마우스';
+    };
+    const mk = (label, fn, cls = '') => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      if (cls) b.className = cls;
+      b.textContent = label;
+      b.onclick = fn;
+      return b;
+    };
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'tile-tools-input';
+    inp.placeholder = '한글/문장 전송';
+    const sendBtn = mk('전송', () => {
+      if (inp.value) { rt.client?.sendText?.(inp.value); inp.value = ''; }
+    }, 'primary');
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); sendBtn.click(); }
+    });
+    bar.append(
+      modeBtn,
+      mk('한/영', () => rt.client?.triggerHanEng?.()),
+      mk('붙여넣기', () => rt.client?.pasteFromClipboard?.()),
+      mk('복사', () => rt.client?.copyRemoteClipboard?.()),
+      mk('⌘/Ctrl+C', () => rt.client?.sendCombo?.('copy')),
+      mk('⌘/Ctrl+V', () => rt.client?.sendCombo?.('paste')),
+      mk('Esc', () => rt.client?.sendKeyTap?.(53, 'Escape')),
+      mk('Enter', () => rt.client?.sendKeyTap?.(36, 'Enter')),
+      inp, sendBtn,
+      mk('🚨 중지', () => rt.client?.panicStop?.(), 'danger'),
+    );
+  } else if (rt.kind === 'vnc' || rt.kind === 'rdp') {
+    const sendKeyCombo = (keysyms) => {
+      if (rt.state.viewOnly) { flashViewOnly(rt); return; }
+      for (const k of keysyms) rt.client?.sendKey(true, k);
+      for (const k of [...keysyms].reverse()) rt.client?.sendKey(false, k);
+    };
+    const mk = (label, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = label; b.onclick = fn; return b;
+    };
+    bar.append(
+      mk('Ctrl+Alt+Del', () => sendKeyCombo([0xffe3, 0xffe9, 0xffff])),
+      mk('Alt+Tab', () => sendKeyCombo([0xffe9, 0xff09])),
+      mk('Esc', () => sendKeyCombo([0xff1b])),
+      mk('Enter', () => sendKeyCombo([0xff0d])),
+    );
+  }
+}
+
+function createTileEl(state, conn, kind, opts = {}) {
   const el = document.createElement('div');
   el.className = 'tile';
   el.dataset.tileId = state.id;
   el.innerHTML = `
     <div class="tile-bar">
       <span class="tile-led" data-state="connecting" title="연결 상태"></span>
+      <span class="tile-proto"></span>
       <span class="tile-name"></span>
       <span class="tile-size"></span>
+      <button type="button" class="tile-btn tile-tools-btn" title="빠른 도구 / 한글 전송 바 열기">⌨️</button>
+      <button type="button" class="tile-btn tile-rot" title="화면 90° 회전">↻</button>
+      <button type="button" class="tile-btn tile-fit" title="원본 가로·세로 비율에 타일 맞춤">📐</button>
       <button type="button" class="tile-btn tile-vo" title="뷰온리 전환"></button>
       <button type="button" class="tile-btn tile-max" title="최대화 / 복원 (제목줄 더블클릭)">⛶</button>
       <button type="button" class="tile-btn tile-close" title="타일 닫기">✕</button>
     </div>
+    <div class="tile-tools" hidden></div>
     <div class="tile-body">
       <canvas tabindex="0"></canvas>
       <div class="ssh-host" hidden></div>
-      <iframe class="stream-frame" hidden allow="clipboard-read; clipboard-write; fullscreen"></iframe>
+      <div class="agent-host" hidden></div>
       <div class="tile-msg" hidden></div>
     </div>
     <div class="tile-resize" title="가로·세로 크기 조절"></div>`;
 
   const canvas = el.querySelector('canvas');
   const ctx = canvas.getContext('2d', { alpha: false });
-  canvas.width = 640;
-  canvas.height = 360;
+  canvas.width = state.mediaW || 640;
+  canvas.height = state.mediaH || 360;
 
   const renderer = {
     resize(w, h) {
@@ -554,6 +817,7 @@ function createTileEl(state, conn, opts = {}) {
       canvas.width = w;
       canvas.height = h;
       ctx.imageSmoothingEnabled = false;
+      onTileMediaResize(rt, w, h);
     },
     update(u) {
       try { ctx.putImageData(new ImageData(u.pixels, u.width, u.height), u.x, u.y); } catch {}
@@ -565,6 +829,7 @@ function createTileEl(state, conn, opts = {}) {
 
   const rt = {
     id: state.id,
+    kind,
     state,
     conn,
     el,
@@ -582,6 +847,28 @@ function createTileEl(state, conn, opts = {}) {
   tiles.set(state.id, rt);
   wallEl.appendChild(el);
 
+  const toolsBar = el.querySelector('.tile-tools');
+  el.querySelector('.tile-tools-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = toolsBar.hidden;
+    if (open) buildQuickToolsBar(rt);
+    toolsBar.hidden = !open;
+    e.currentTarget.classList.toggle('active', open);
+    if (rt.kind === 'vnc' || rt.kind === 'rdp') applyCanvasRotation(rt);
+  });
+  el.querySelector('.tile-rot').addEventListener('click', (e) => {
+    e.stopPropagation();
+    rt.state.rotation = ((Number(rt.state.rotation) || 0) + 90) % 360;
+    if (rt.kind === 'agent') rt.client?.setRotation?.(rt.state.rotation);
+    else applyCanvasRotation(rt);
+    if (wallState.preset === 'auto') applyGridPositions();
+    applyAllTileGeometry();
+    saveLayoutLocal();
+  });
+  el.querySelector('.tile-fit').addEventListener('click', (e) => {
+    e.stopPropagation();
+    fitTileToAspect(rt);
+  });
   el.querySelector('.tile-vo').addEventListener('click', (e) => { e.stopPropagation(); toggleTileViewOnly(rt.id); });
   el.querySelector('.tile-max').addEventListener('click', (e) => { e.stopPropagation(); toggleMaximize(rt.id); });
   el.querySelector('.tile-close').addEventListener('click', (e) => { e.stopPropagation(); closeTile(rt.id); });
@@ -593,30 +880,72 @@ function createTileEl(state, conn, opts = {}) {
 
   setupDrag(rt);
   setupResize(rt);
-  setupInput(rt);
+  if (kind === 'vnc' || kind === 'rdp') setupInput(rt);
   connectTile(rt);
   if (!opts.skipSave) saveLayoutLocal();
+  renderHosts();
   return rt;
 }
 
-function openConnection(conn) {
-  if (!conn) return;
+function onTileMediaResize(rt, w, h) {
+  if (!w || !h) return;
+  const prevAsp = getEffectiveAspect(rt.state);
+  const prevPortrait = prevAsp < 0.85;
+  const hadDims = Boolean(rt.state.mediaW && rt.state.mediaH);
+  rt.state.mediaW = w;
+  rt.state.mediaH = h;
+  saveDimsCache(rt.state.connectionId, w, h);
+  const sizeEl = rt.el.querySelector('.tile-size');
+  if (sizeEl && rt.status === 'connected') {
+    sizeEl.textContent = `${w}×${h}${h > w ? ' 📱' : ''}`;
+  }
+  const newPortrait = getEffectiveAspect(rt.state) < 0.85;
+  if ((!hadDims || prevPortrait !== newPortrait) && wallState.preset === 'auto') {
+    applyGridPositions();
+    applyAllTileGeometry();
+    saveLayoutLocal();
+  }
+  renderHosts();
+}
+
+function openHost(h) {
+  if (!h) return;
+  if (findTileByConnectionKey(h.key)) {
+    topStatus(`이미 열려 있음: ${h.name}`);
+    return;
+  }
   const n = wallState.tiles.length;
+  const dims = h.dims || dimsCache[h.key] || null;
   const state = {
     id: `t_${Math.random().toString(36).slice(2, 9)}`,
-    connectionId: conn.id,
+    connectionId: h.key,
     x: Math.min(0.5, 0.05 + (n % 5) * 0.04),
     y: Math.min(0.5, 0.05 + (n % 5) * 0.04),
     w: 0.45,
     h: 0.45,
-    viewOnly: conn.viewOnly !== false,
+    viewOnly: h.kind === 'ssh' ? false : (h.kind === 'agent' ? true : h.viewOnly !== false),
+    rotation: 0,
+    mediaW: dims?.w || 0,
+    mediaH: dims?.h || 0,
     z: ++wallState.z,
   };
   wallState.tiles.push(state);
   if (wallState.preset !== 'free') applyGridPositions();
-  createTileEl(state, conn);
+  createTileEl(state, h.raw, h.kind);
   applyAllTileGeometry();
   saveLayoutLocal();
+}
+
+function openAllFiltered() {
+  for (const h of getFilteredHosts()) {
+    if (!findTileByConnectionKey(h.key)) openHost(h);
+  }
+}
+
+function closeAllTiles() {
+  for (const t of [...wallState.tiles]) closeTile(t.id, { skipSave: true });
+  saveLayoutLocal();
+  topStatus('모든 타일을 닫았습니다');
 }
 
 function closeTile(tileId, opts = {}) {
@@ -631,6 +960,7 @@ function closeTile(tileId, opts = {}) {
   if (wallState.preset !== 'free') applyGridPositions();
   applyAllTileGeometry();
   if (!opts.skipSave) saveLayoutLocal();
+  renderHosts();
 }
 
 function toggleMaximize(tileId) {
@@ -643,7 +973,7 @@ const FATAL_CONNECT_ERRORS = new Set([
   'authentication_failed', 'password_required', 'unsupported_security_types', 'unsupported_security_type',
   'unsupported_protocol', 'server_refused', 'bad_rfb_banner', 'bad_server_init',
   'ssh_username_required', 'ssh_credentials_required', 'invalid_ssh_host', 'invalid_rdp_host',
-  'rdp_capacity_full', 'rdp_closed',
+  'rdp_capacity_full', 'rdp_closed', 'host_not_found', 'viewer_scope_forbidden',
 ]);
 
 function disconnectClient(rt) {
@@ -661,32 +991,31 @@ function connectTile(rt) {
   rt.heldKeys.clear();
   rt.mask = 0;
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const kind = (rt.conn.protocol || 'vnc').toLowerCase();
   const sshHost = rt.el.querySelector('.ssh-host');
-  const streamFrame = rt.el.querySelector('.stream-frame');
-  if (kind === 'stream') {
-    rt.el.classList.add('stream');
-    rt.el.classList.remove('view-only', 'control', 'vo-blocked');
+  const agentHost = rt.el.querySelector('.agent-host');
+
+  if (rt.kind === 'agent') {
     rt.canvas.hidden = true;
     sshHost.hidden = true;
-    streamFrame.hidden = false;
-    const voBtn = rt.el.querySelector('.tile-vo');
-    if (voBtn) voBtn.hidden = true;
-    const sizeEl = rt.el.querySelector('.tile-size');
-    if (sizeEl) sizeEl.textContent = rt.conn.fps ? `${rt.conn.os || ''} ${rt.conn.fps}fps` : (rt.conn.os || 'LIVE');
-    const led = rt.el.querySelector('.tile-led');
-    if (led) led.dataset.state = 'connected';
-    const src = `${BASE}/stream?nodeId=${encodeURIComponent(rt.conn.nodeId)}&embed=1&autoconnect=1`;
-    if (streamFrame.getAttribute('src') !== src) streamFrame.setAttribute('src', src);
-    rt.client = { disconnect: () => { try { streamFrame.src = 'about:blank'; } catch {} }, onStatus: () => {}, onEvent: () => {} };
+    agentHost.hidden = false;
+    const client = new AgentStreamClient({
+      base: BASE,
+      host: rt.conn,
+      container: agentHost,
+      viewOnly: rt.state.viewOnly,
+      rotation: rt.state.rotation || 0,
+      onStatus: (s) => { if (rt.client === client) updateTileStatus(rt, s); },
+      onEvent: (ev) => { if (rt.client === client) handleClientEvent(rt, ev); },
+    });
+    rt.client = client;
+    client.connect();
     return;
   }
-  streamFrame.hidden = true;
-  if (kind === 'ssh') {
+
+  agentHost.hidden = true;
+  if (rt.kind === 'ssh') {
     rt.canvas.hidden = true;
     sshHost.hidden = false;
-    const voBtn = rt.el.querySelector('.tile-vo');
-    if (voBtn) voBtn.hidden = true;
     const url = `${proto}//${location.host}${BASE}/api/ssh-proxy?id=${encodeURIComponent(rt.conn.id)}`;
     const client = new SshTermClient({
       url,
@@ -697,11 +1026,10 @@ function connectTile(rt) {
     client.connect();
     return;
   }
+
   rt.canvas.hidden = false;
   sshHost.hidden = true;
-  const voBtn = rt.el.querySelector('.tile-vo');
-  if (voBtn) voBtn.hidden = false;
-  const endpoint = kind === 'rdp' ? 'rdp-proxy' : 'vnc-proxy';
+  const endpoint = rt.kind === 'rdp' ? 'rdp-proxy' : 'vnc-proxy';
   const url = `${proto}//${location.host}${BASE}/api/${endpoint}?id=${encodeURIComponent(rt.conn.id)}&viewOnly=${rt.state.viewOnly ? 1 : 0}`;
   let client;
   client = new RfbClient({
@@ -719,8 +1047,7 @@ function connectTile(rt) {
 }
 
 function scheduleReconnect(rt) {
-  if (rt.reconnectTimer) return;
-  if (!tiles.has(rt.id)) return;
+  if (rt.reconnectTimer || !tiles.has(rt.id)) return;
   const delay = Math.min(10000, 1000 * (2 ** Math.min(rt.reconnectAttempt, 4)));
   rt.reconnectAttempt += 1;
   const detail = rt.el.querySelector('.tile-msg .msg-detail');
@@ -741,8 +1068,11 @@ function updateTileStatus(rt, s) {
   if (s.state === 'connected') {
     rt.reconnectAttempt = 0;
     if (rt.reconnectTimer) { clearTimeout(rt.reconnectTimer); rt.reconnectTimer = null; }
-    if (sizeEl) sizeEl.textContent = `${s.width}×${s.height}`;
+    if (sizeEl && s.width && s.height) {
+      sizeEl.textContent = `${s.width}×${s.height}${s.height > s.width ? ' 📱' : ''}`;
+    }
     if (msgEl) msgEl.hidden = true;
+    renderHosts();
     return;
   }
   if (s.state === 'connecting') {
@@ -770,49 +1100,54 @@ function updateTileStatus(rt, s) {
     const fatal = s.state === 'error' && FATAL_CONNECT_ERRORS.has(s.code);
     if (!fatal) scheduleReconnect(rt);
     else if (detail) detail.textContent = `code: ${s.code || ''} — 자동 재연결하지 않습니다`;
+    renderHosts();
   }
 }
 
 function handleClientEvent(rt, ev) {
   if (!ev) return;
-  if (ev.type === 'resize') {
-    const sizeEl = rt.el.querySelector('.tile-size');
-    if (sizeEl && rt.status === 'connected') sizeEl.textContent = `${ev.width}×${ev.height}`;
+  if (ev.type === 'resize' && ev.width && ev.height) {
+    onTileMediaResize(rt, ev.width, ev.height);
   }
 }
 
 function toggleTileViewOnly(tileId, force) {
   const rt = tiles.get(tileId);
-  if (!rt) return;
+  if (!rt || rt.kind === 'ssh') return;
   applyTileViewOnly(rt, force !== undefined ? Boolean(force) : !rt.state.viewOnly);
   applyAllTileGeometry();
   saveLayoutLocal();
 }
 
 function applyTileViewOnly(rt, next) {
+  if (rt.kind === 'ssh') return;
   const v = Boolean(next);
   rt.state.viewOnly = v;
-  rt.client?.setViewOnly(v);
-  // 전환 시 로컬 입력 상태 초기화 (제어→읽기 전용 전환 때 서버 프록시가 눌린 키/버튼을 자동 해제)
+  rt.client?.setViewOnly?.(v);
   rt.heldKeys.clear();
   rt.mask = 0;
 }
 
 function updateGlobalViewOnlyButton() {
   if (!globalVoBtn) return;
-  const n = wallState.tiles.length;
-  const allVO = n > 0 && wallState.tiles.every((t) => t.viewOnly);
+  const controllable = wallState.tiles.filter((t) => {
+    const rt = tiles.get(t.id);
+    return rt && rt.kind !== 'ssh';
+  });
+  const allVO = controllable.length > 0 && controllable.every((t) => t.viewOnly);
   globalVoBtn.classList.toggle('active', allVO);
   globalVoBtn.textContent = allVO ? '👁️ 전체 읽기 전용' : '🖱️ 전체 제어 가능';
   globalVoBtn.title = allVO ? '클릭하면 모든 타일을 제어 가능으로 전환' : '클릭하면 모든 타일을 읽기 전용으로 전환';
 }
 
 function toggleGlobalViewOnly() {
-  const n = wallState.tiles.length;
-  if (n === 0) { topStatus('열려 있는 타일이 없습니다'); return; }
-  const allVO = wallState.tiles.every((t) => t.viewOnly);
-  const target = !allVO;
-  for (const t of wallState.tiles) {
+  const controllable = wallState.tiles.filter((t) => {
+    const rt = tiles.get(t.id);
+    return rt && rt.kind !== 'ssh';
+  });
+  if (!controllable.length) { topStatus('제어 전환 가능한 타일이 없습니다'); return; }
+  const target = !controllable.every((t) => t.viewOnly);
+  for (const t of controllable) {
     const rt = tiles.get(t.id);
     if (rt) applyTileViewOnly(rt, target);
   }
@@ -843,7 +1178,6 @@ function setupDrag(rt) {
     const rect = wallEl.getBoundingClientRect();
     const start = { px: e.clientX, py: e.clientY, x: rt.state.x, y: rt.state.y };
     try { bar.setPointerCapture(e.pointerId); } catch {}
-    wallEl.classList.add('dragging');
     const onMove = (ev) => {
       const dx = (ev.clientX - start.px) / rect.width;
       const dy = (ev.clientY - start.py) / rect.height;
@@ -852,7 +1186,6 @@ function setupDrag(rt) {
       applyAllTileGeometry();
     };
     const onUp = () => {
-      wallEl.classList.remove('dragging');
       bar.removeEventListener('pointermove', onMove);
       bar.removeEventListener('pointerup', onUp);
       bar.removeEventListener('pointercancel', onUp);
@@ -882,10 +1215,9 @@ function setupResize(rt) {
     }
     const rect = wallEl.getBoundingClientRect();
     const start = { px: e.clientX, py: e.clientY, w: rt.state.w, h: rt.state.h };
-    const minW = Math.min(220 / rect.width, 0.45);
-    const minH = Math.min(140 / rect.height, 0.45);
+    const minW = Math.min(180 / rect.width, 0.45);
+    const minH = Math.min(120 / rect.height, 0.45);
     try { handle.setPointerCapture(e.pointerId); } catch {}
-    wallEl.classList.add('dragging');
     const onMove = (ev) => {
       const dw = (ev.clientX - start.px) / rect.width;
       const dh = (ev.clientY - start.py) / rect.height;
@@ -894,7 +1226,6 @@ function setupResize(rt) {
       applyAllTileGeometry();
     };
     const onUp = () => {
-      wallEl.classList.remove('dragging');
       handle.removeEventListener('pointermove', onMove);
       handle.removeEventListener('pointerup', onUp);
       handle.removeEventListener('pointercancel', onUp);
@@ -906,22 +1237,39 @@ function setupResize(rt) {
   });
 }
 
-// ---------------------------------------------------------------- RFB input wiring
+// ---------------------------------------------------------------- RFB input wiring (with rotation!)
 
 function mapPointer(rt, ev) {
   const { canvas } = rt;
   if (!canvas.width || !canvas.height) return null;
-  const r = canvas.getBoundingClientRect();
-  if (!r.width || !r.height) return null;
-  const scale = Math.min(r.width / canvas.width, r.height / canvas.height);
+  const body = rt.el.querySelector('.tile-body');
+  const br = body.getBoundingClientRect();
+  if (!br.width || !br.height) return null;
+  const rot = Number(rt.state.rotation) || 0;
+  const isSwapped = rot === 90 || rot === 270;
+  const wrapW = isSwapped ? br.height : br.width;
+  const wrapH = isSwapped ? br.width : br.height;
+
+  const cx = ev.clientX - br.left - br.width / 2;
+  const cy = ev.clientY - br.top - br.height / 2;
+  let ux, uy;
+  if (rot === 90) { ux = cy; uy = -cx; }
+  else if (rot === 270) { ux = -cy; uy = cx; }
+  else if (rot === 180) { ux = -cx; uy = -cy; }
+  else { ux = cx; uy = cy; }
+
+  const lx = ux + wrapW / 2;
+  const ly = uy + wrapH / 2;
+  const scale = Math.min(wrapW / canvas.width, wrapH / canvas.height);
   if (!scale) return null;
   const dw = canvas.width * scale;
   const dh = canvas.height * scale;
-  const ox = r.left + (r.width - dw) / 2;
-  const oy = r.top + (r.height - dh) / 2;
-  const x = Math.max(0, Math.min(canvas.width - 1, Math.floor((ev.clientX - ox) / scale)));
-  const y = Math.max(0, Math.min(canvas.height - 1, Math.floor((ev.clientY - oy) / scale)));
-  return { x, y };
+  const ox = (wrapW - dw) / 2;
+  const oy = (wrapH - dh) / 2;
+  return {
+    x: Math.max(0, Math.min(canvas.width - 1, Math.floor((lx - ox) / scale))),
+    y: Math.max(0, Math.min(canvas.height - 1, Math.floor((ly - oy) / scale))),
+  };
 }
 
 function mouseBit(button) {
@@ -933,7 +1281,7 @@ function mouseBit(button) {
 
 function releaseInputs(rt) {
   const client = rt.client;
-  if (!client) { rt.heldKeys.clear(); rt.mask = 0; return; }
+  if (!client || rt.kind === 'agent') { rt.heldKeys.clear(); rt.mask = 0; return; }
   if (!rt.state.viewOnly) {
     for (const keysym of rt.heldKeys.values()) {
       try { client.sendKey(false, keysym); } catch {}
@@ -948,9 +1296,7 @@ function releaseInputs(rt) {
 
 function setupInput(rt) {
   const { canvas } = rt;
-
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-
   canvas.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     try { canvas.focus({ preventScroll: true }); } catch { canvas.focus(); }
@@ -961,7 +1307,6 @@ function setupInput(rt) {
     const p = mapPointer(rt, e);
     if (p) { rt.lastPointer = p; rt.client?.sendPointer(rt.mask, p.x, p.y); }
   });
-
   canvas.addEventListener('pointerup', (e) => {
     e.preventDefault();
     const bit = mouseBit(e.button);
@@ -970,13 +1315,11 @@ function setupInput(rt) {
     const p = mapPointer(rt, e);
     if (p) { rt.lastPointer = p; rt.client?.sendPointer(rt.mask, p.x, p.y); }
   });
-
   canvas.addEventListener('pointermove', (e) => {
     if (rt.state.viewOnly) return;
     const p = mapPointer(rt, e);
     if (p) { rt.lastPointer = p; rt.client?.sendPointer(rt.mask, p.x, p.y); }
   });
-
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     if (rt.state.viewOnly) { flashViewOnly(rt); return; }
@@ -990,7 +1333,6 @@ function setupInput(rt) {
       rt.client?.sendPointer(rt.mask, p.x, p.y);
     }
   }, { passive: false });
-
   canvas.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (e.isComposing) return;
@@ -1001,7 +1343,6 @@ function setupInput(rt) {
     rt.heldKeys.set(keyId, keysym);
     rt.client?.sendKey(true, keysym);
   });
-
   canvas.addEventListener('keyup', (e) => {
     e.preventDefault();
     const keyId = e.code || e.key;
@@ -1010,7 +1351,6 @@ function setupInput(rt) {
     if (rt.state.viewOnly) return;
     if (keysym) rt.client?.sendKey(false, keysym);
   });
-
   canvas.addEventListener('blur', () => releaseInputs(rt));
 }
 
@@ -1020,11 +1360,29 @@ function bindUI() {
   document.querySelectorAll('[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => setPreset(btn.dataset.preset));
   });
+  document.querySelectorAll('#proto-filters .chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      activeFilter = chip.dataset.filter || 'all';
+      document.querySelectorAll('#proto-filters .chip').forEach((c) => c.classList.toggle('active', c === chip));
+      renderHosts();
+    });
+  });
+  searchInputEl?.addEventListener('input', () => {
+    searchQuery = searchInputEl.value || '';
+    renderHosts();
+  });
   $('#btn-add-connection').addEventListener('click', () => openDialog(null));
   $('#btn-empty-add').addEventListener('click', () => openDialog(null));
   $('#btn-wall-add')?.addEventListener('click', () => openDialog(null));
-  $('#btn-open-all-streams')?.addEventListener('click', () => openAllStreams());
-  $('#btn-toggle-sidebar')?.addEventListener('click', () => sidebarEl?.classList.toggle('collapsed'));
+  $('#btn-open-all')?.addEventListener('click', openAllFiltered);
+  $('#btn-open-all-empty')?.addEventListener('click', openAllFiltered);
+  $('#btn-close-all')?.addEventListener('click', closeAllTiles);
+  $('#btn-toggle-sidebar')?.addEventListener('click', () => {
+    sidebarEl?.classList.toggle('collapsed');
+    if (wallState.preset === 'auto') {
+      requestAnimationFrame(() => { applyGridPositions(); applyAllTileGeometry(); });
+    }
+  });
   $('#btn-dialog-cancel').addEventListener('click', () => dialogEl.close());
   field('protocol').addEventListener('change', () => {
     if (!editingId) field('port').value = DEFAULT_PORTS[field('protocol').value] || 5900;
@@ -1035,6 +1393,20 @@ function bindUI() {
   });
   formEl.addEventListener('submit', submitDialog);
   globalVoBtn.addEventListener('click', toggleGlobalViewOnly);
+
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeRelayoutTimer);
+    resizeRelayoutTimer = setTimeout(() => {
+      if (wallState.preset === 'auto') {
+        applyGridPositions();
+        applyAllTileGeometry();
+      } else {
+        for (const rt of tiles.values()) {
+          if (rt.kind === 'vnc' || rt.kind === 'rdp') applyCanvasRotation(rt);
+        }
+      }
+    }, 120);
+  });
   window.addEventListener('beforeunload', () => {
     for (const rt of tiles.values()) {
       if (rt.reconnectTimer) { clearTimeout(rt.reconnectTimer); rt.reconnectTimer = null; }
@@ -1049,23 +1421,21 @@ async function init() {
   await loadLayout();
   setInterval(() => { loadStreams().catch(() => {}); }, 10000);
 
-  const known = new Set(connections.map((c) => c.id));
-  const knownStreams = new Map(streamHosts.map((h) => [`stream:${h.nodeId}`, h]));
-  wallState.tiles = wallState.tiles.filter((t) => known.has(t.connectionId) || knownStreams.has(t.connectionId));
+  const byKey = new Map(buildUnifiedHosts().map((h) => [h.key, h]));
+  wallState.tiles = wallState.tiles.filter((t) => byKey.has(t.connectionId));
   if (wallState.maxTileId && !wallState.tiles.some((t) => t.id === wallState.maxTileId)) wallState.maxTileId = null;
 
   for (const t of wallState.tiles) {
-    const sh = knownStreams.get(t.connectionId);
-    if (sh) {
-      createTileEl(t, { id: t.connectionId, name: sh.label || sh.nodeId, protocol: 'stream', host: sh.nodeId, port: 0, nodeId: sh.nodeId, os: sh.os, fps: sh.fps }, { skipSave: true });
-      continue;
+    const h = byKey.get(t.connectionId);
+    if (h) {
+      if (!t.mediaW && h.dims?.w) { t.mediaW = h.dims.w; t.mediaH = h.dims.h; }
+      createTileEl(t, h.raw, h.kind, { skipSave: true });
     }
-    const conn = connections.find((c) => c.id === t.connectionId);
-    if (conn) createTileEl(t, conn, { skipSave: true });
   }
   if (wallState.preset !== 'free' && wallState.tiles.length > 0) applyGridPositions();
   updatePresetButtons();
   applyAllTileGeometry();
+  renderHosts();
   if (new URLSearchParams(location.search).get('add') === '1') openDialog(null);
 }
 

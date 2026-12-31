@@ -73,6 +73,16 @@ test('broker serves /console, /ssh_term.js, and /api/connections/:id/rdp-file wi
     const jsRes = await fetch(`${base}/ssh_term.js`);
     assert.equal(jsRes.status, 200);
 
+    const tileJsRes = await fetch(`${base}/stream_tile.js`);
+    assert.equal(tileJsRes.status, 200);
+
+    const rootRes = await fetch(`${base}/`);
+    assert.equal(rootRes.status, 200);
+    const rootHtml = await rootRes.text();
+    assert.match(rootHtml, /data-preset="auto"/);
+    assert.match(rootHtml, /id="proto-filters"/);
+    assert.match(rootHtml, /data-preset="cols"/);
+
     const created = await fetch(`${base}/api/connections`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
