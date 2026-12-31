@@ -18,6 +18,14 @@ const MAC_KEY_CODES = {
   ArrowLeft: 123, ArrowRight: 124, ArrowDown: 125, ArrowUp: 126,
 };
 
+const MAC_KEY_BY_KEY = {
+  Enter: 36, Backspace: 51, Tab: 48, Escape: 53, Delete: 117,
+  Home: 115, End: 119, PageUp: 116, PageDown: 121,
+  ArrowLeft: 123, ArrowRight: 124, ArrowDown: 125, ArrowUp: 126,
+  ' ': 49,
+};
+const IME_SENTINEL = ' ';
+
 function isMacHost(host) {
   return (host?.os || '').toLowerCase().includes('mac') || (host?.nodeId || '').startsWith('m1');
 }
@@ -99,6 +107,7 @@ export class AgentStreamClient {
     this.ime.setAttribute('autocorrect', 'off');
     this.ime.setAttribute('spellcheck', 'false');
     if (this.isCoarse) this.ime.setAttribute('inputmode', 'none');
+    this.ime.value = IME_SENTINEL;
     this.ime.setAttribute('aria-label', `${this.host.label || this.nodeId} 원격 입력`);
 
     this.vCursor = document.createElement('div');
@@ -502,11 +511,28 @@ export class AgentStreamClient {
     this.vCursor.style.top = `${bh / 2 + this.panY + dy * this.zoom}px`;
   }
 
+  _resetImeSentinel() {
+    this.ime.value = IME_SENTINEL;
+    try { this.ime.setSelectionRange(1, 1); } catch {}
+  }
+
+  _sendTextWithNewlines(text) {
+    const parts = String(text || '').split(/\r?\n/);
+    for (let i = 0; i < parts.length; i += 1) {
+      if (parts[i]) this.sendInput({ cmd: 'type', text: parts[i] });
+      if (i < parts.length - 1) this.sendKeyTap(MAC_KEY_CODES.Enter, 'Enter');
+    }
+  }
+
   setNativeKeyboard(enabled) {
     if (enabled) {
+      this.isComposing = false;
+      this._resetImeSentinel();
       this.ime.setAttribute('inputmode', 'text');
-      try { this.ime.focus({ preventScroll: true }); } catch {}
+      try { this.ime.focus({ preventScroll: true }); } catch { try { this.ime.focus(); } catch {} }
+      try { this.ime.setSelectionRange(1, 1); } catch {}
     } else {
+      this.isComposing = false;
       if (this.isCoarse) this.ime.setAttribute('inputmode', 'none');
       try { this.ime.blur(); } catch {}
     }
@@ -748,33 +774,67 @@ export class AgentStreamClient {
       if (ev.touches.length === 0) this.touchState = null;
     }, { passive: false });
 
-    // Korean / CJK IME
+    // Korean / CJK IME (with Android/iOS sentinel-space Backspace + Enter + replacement text handling)
+    this.ime.addEventListener('focus', () => {
+      this.isComposing = false;
+      this._resetImeSentinel();
+    });
     this.ime.addEventListener('compositionstart', () => { this.isComposing = true; });
     this.ime.addEventListener('compositionend', (ev) => {
       this.isComposing = false;
-      const text = ev.data || this.ime.value;
-      this.ime.value = '';
-      if (this.controlling && text) this.sendInput({ cmd: 'type', text });
+      const raw = ev.data || (this.ime.value.startsWith(IME_SENTINEL) ? this.ime.value.slice(1) : this.ime.value);
+      this._resetImeSentinel();
+      if (this.controlling && raw) this._sendTextWithNewlines(raw);
     });
     this.ime.addEventListener('input', (ev) => {
-      if (this.isComposing || !this.controlling) return;
-      if (ev.inputType === 'insertText' && ev.data) {
-        this.ime.value = '';
-        this.sendInput({ cmd: 'type', text: ev.data });
-      } else if (ev.inputType === 'deleteContentBackward') {
-        this.sendKeyTap(MAC_KEY_CODES.Backspace, 'Backspace');
-      } else {
-        this.ime.value = '';
+      if (!this.controlling) { if (!this.isComposing) this._resetImeSentinel(); return; }
+      const it = ev.inputType || '';
+      if (it === 'insertLineBreak' || it === 'insertParagraph') {
+        this.isComposing = false;
+        this._resetImeSentinel();
+        this.sendKeyTap(MAC_KEY_CODES.Enter, 'Enter');
+        return;
       }
+      if (it === 'deleteContentBackward' || it === 'deleteWordBackward') {
+        if (!this.isComposing) {
+          this._resetImeSentinel();
+          this.sendKeyTap(MAC_KEY_CODES.Backspace, 'Backspace');
+        }
+        return;
+      }
+      if (this.isComposing || it === 'insertCompositionText') return;
+      if ((it === 'insertText' || it === 'insertReplacementText' || it === 'insertFromPaste' || !it) && ev.data) {
+        this._resetImeSentinel();
+        this._sendTextWithNewlines(ev.data);
+        return;
+      }
+      const leftover = this.ime.value.startsWith(IME_SENTINEL) ? this.ime.value.slice(1) : this.ime.value;
+      if (this.ime.value.length === 0) {
+        this._resetImeSentinel();
+        this.sendKeyTap(MAC_KEY_CODES.Backspace, 'Backspace');
+        return;
+      }
+      this._resetImeSentinel();
+      if (leftover) this._sendTextWithNewlines(leftover);
     });
     this.ime.addEventListener('paste', (ev) => {
       if (!this.controlling) return;
       ev.preventDefault();
       const text = ev.clipboardData?.getData('text/plain') || '';
-      if (text) this.sendInput({ cmd: 'type', text });
+      if (text) this._sendTextWithNewlines(text);
     });
     this.ime.addEventListener('keydown', (ev) => {
-      if (!this.controlling || this.isComposing || ev.isComposing || ev.keyCode === 229) return;
+      if (!this.controlling) return;
+      if ((ev.key === 'Enter' || ev.key === 'Backspace' || ev.key === 'Tab') && ev.keyCode !== 229) {
+        const kcode = MAC_KEY_CODES[ev.code] ?? MAC_KEY_BY_KEY[ev.key];
+        if (kcode !== undefined) {
+          ev.preventDefault();
+          this.isComposing = false;
+          this.sendInput({ cmd: 'key', code: kcode, key: ev.key, codeName: ev.code || ev.key, down: true });
+          return;
+        }
+      }
+      if (this.isComposing || ev.isComposing || ev.keyCode === 229) return;
       const hasMod = ev.ctrlKey || ev.metaKey || ev.altKey;
       if (!hasMod && ev.key && ev.key.length === 1) return;
       if (ev.key === 'HangulMode' || ev.code === 'Lang1') {
@@ -782,23 +842,25 @@ export class AgentStreamClient {
         this.triggerHanEng();
         return;
       }
-      const code = MAC_KEY_CODES[ev.code];
+      const code = MAC_KEY_CODES[ev.code] ?? MAC_KEY_BY_KEY[ev.key];
       if (code !== undefined) {
         ev.preventDefault();
-        this.sendInput({ cmd: 'key', code, key: ev.key, codeName: ev.code, down: true });
+        this.sendInput({ cmd: 'key', code, key: ev.key, codeName: ev.code || ev.key, down: true });
       }
     });
     this.ime.addEventListener('keyup', (ev) => {
       if (!this.controlling || this.isComposing || ev.isComposing) return;
       const hasMod = ev.ctrlKey || ev.metaKey || ev.altKey;
       if (!hasMod && ev.key && ev.key.length === 1) return;
-      const code = MAC_KEY_CODES[ev.code];
+      const code = MAC_KEY_CODES[ev.code] ?? MAC_KEY_BY_KEY[ev.key];
       if (code !== undefined) {
         ev.preventDefault();
-        this.sendInput({ cmd: 'key', code, key: ev.key, codeName: ev.code, down: false });
+        this.sendInput({ cmd: 'key', code, key: ev.key, codeName: ev.code || ev.key, down: false });
       }
     });
     this.ime.addEventListener('blur', () => {
+      this.isComposing = false;
+      this._resetImeSentinel();
       if (this.isCoarse) this.ime.setAttribute('inputmode', 'none');
       if (this.controlling) this.sendInput({ cmd: 'panic_release' }).catch(() => {});
     });

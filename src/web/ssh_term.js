@@ -115,18 +115,50 @@ export class SshTermClient {
       }
     });
     this.root.addEventListener('pointercancel', () => { tapDown = null; });
+    const SENTINEL = ' ';
+    const resetIme = () => {
+      this.ime.value = SENTINEL;
+      try { this.ime.setSelectionRange(1, 1); } catch {}
+    };
+    resetIme();
+    this.ime.addEventListener('focus', () => { this.composing = false; resetIme(); });
+    this.ime.addEventListener('blur', () => { this.composing = false; resetIme(); });
     this.ime.addEventListener('compositionstart', () => { this.composing = true; });
     this.ime.addEventListener('compositionend', (e) => {
       this.composing = false;
-      const val = e.data || this.ime.value;
-      this.ime.value = '';
-      if (val) this.sendData(val);
+      const val = e.data || (this.ime.value.startsWith(SENTINEL) ? this.ime.value.slice(1) : this.ime.value);
+      resetIme();
+      if (val) this.sendData(val.replace(/\r?\n/g, '\r'));
     });
-    this.ime.addEventListener('input', () => {
-      if (this.composing) return;
-      const val = this.ime.value;
-      this.ime.value = '';
-      if (val) this.sendData(val);
+    this.ime.addEventListener('input', (e) => {
+      const it = e.inputType || '';
+      if (it === 'insertLineBreak' || it === 'insertParagraph') {
+        this.composing = false;
+        resetIme();
+        this.sendData('\r');
+        return;
+      }
+      if (it === 'deleteContentBackward' || it === 'deleteWordBackward') {
+        if (!this.composing) {
+          resetIme();
+          this.sendData('\x7f');
+        }
+        return;
+      }
+      if (this.composing || it === 'insertCompositionText') return;
+      if ((it === 'insertText' || it === 'insertReplacementText' || it === 'insertFromPaste' || !it) && e.data) {
+        resetIme();
+        this.sendData(e.data.replace(/\r?\n/g, '\r'));
+        return;
+      }
+      const val = this.ime.value.startsWith(SENTINEL) ? this.ime.value.slice(1) : this.ime.value;
+      if (this.ime.value.length === 0) {
+        resetIme();
+        this.sendData('\x7f');
+        return;
+      }
+      resetIme();
+      if (val) this.sendData(val.replace(/\r?\n/g, '\r'));
     });
     this.ime.addEventListener('paste', (e) => {
       const txt = e.clipboardData?.getData('text/plain');
@@ -136,7 +168,14 @@ export class SshTermClient {
       }
     });
     this.ime.addEventListener('keydown', (e) => {
-      if (e.isComposing || this.composing) return;
+      if ((e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Tab') && e.keyCode !== 229) {
+        const kmap = { Enter: '\r', Backspace: '\x7f', Tab: '\t' };
+        e.preventDefault();
+        this.composing = false;
+        this.sendData(kmap[e.key]);
+        return;
+      }
+      if (e.isComposing || this.composing || e.keyCode === 229) return;
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'C' || e.key === 'c')) return;
       if ((e.ctrlKey || e.metaKey) && (e.key === 'v' || e.key === 'V')) return;
       if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1) {

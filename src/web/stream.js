@@ -741,36 +741,91 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
   el('mDockOsKbd')?.addEventListener('click', () => el('btnOsKbd')?.click());
   el('mDockTouch')?.addEventListener('click', () => btnInputMode?.click());
 
-  // --- Direct Korean / CJK IME Composition Capture ---
+  const MAC_KEY_BY_KEY = {
+    Enter: 36, Backspace: 51, Tab: 48, Escape: 53, Delete: 117,
+    Home: 115, End: 119, PageUp: 116, PageDown: 121,
+    ArrowLeft: 123, ArrowRight: 124, ArrowDown: 125, ArrowUp: 126,
+    ' ': 49,
+  };
+  const IME_SENTINEL = ' ';
+  const resetImeSentinel = () => {
+    imeSink.value = IME_SENTINEL;
+    try { imeSink.setSelectionRange(1, 1); } catch {}
+  };
+  const sendTextWithNewlines = (text) => {
+    const parts = String(text || '').split(/\r?\n/);
+    for (let i = 0; i < parts.length; i += 1) {
+      if (parts[i]) sendInput({ cmd: 'type', text: parts[i] });
+      if (i < parts.length - 1) {
+        sendInput({ cmd: 'key', code: MAC_KEY_CODES.Enter, key: 'Enter', down: true });
+        sendInput({ cmd: 'key', code: MAC_KEY_CODES.Enter, key: 'Enter', down: false });
+      }
+    }
+  };
+  resetImeSentinel();
+
+  // --- Direct Korean / CJK IME Composition Capture (Android/iOS sentinel-space safe) ---
+  imeSink.addEventListener('focus', () => { isComposing = false; resetImeSentinel(); });
+  imeSink.addEventListener('blur', () => { isComposing = false; resetImeSentinel(); });
   imeSink.addEventListener('compositionstart', () => { isComposing = true; });
   imeSink.addEventListener('compositionend', (ev) => {
     isComposing = false;
-    const text = ev.data || imeSink.value;
-    imeSink.value = '';
-    if (controlling && text) sendInput({ cmd: 'type', text });
+    const raw = ev.data || (imeSink.value.startsWith(IME_SENTINEL) ? imeSink.value.slice(1) : imeSink.value);
+    resetImeSentinel();
+    if (controlling && raw) sendTextWithNewlines(raw);
   });
   imeSink.addEventListener('input', (ev) => {
-    if (isComposing || !controlling) return;
-    if (ev.inputType === 'insertText' && ev.data) {
-      const text = ev.data;
-      imeSink.value = '';
-      // ASCII single chars without IME can be typed via unicode directly too!
-      sendInput({ cmd: 'type', text });
-    } else if (ev.inputType === 'deleteContentBackward') {
+    if (!controlling) { if (!isComposing) resetImeSentinel(); return; }
+    const it = ev.inputType || '';
+    if (it === 'insertLineBreak' || it === 'insertParagraph') {
+      isComposing = false;
+      resetImeSentinel();
+      sendInput({ cmd: 'key', code: MAC_KEY_CODES.Enter, key: 'Enter', down: true });
+      sendInput({ cmd: 'key', code: MAC_KEY_CODES.Enter, key: 'Enter', down: false });
+      return;
+    }
+    if (it === 'deleteContentBackward' || it === 'deleteWordBackward') {
+      if (!isComposing) {
+        resetImeSentinel();
+        sendInput({ cmd: 'key', code: MAC_KEY_CODES.Backspace, key: 'Backspace', down: true });
+        sendInput({ cmd: 'key', code: MAC_KEY_CODES.Backspace, key: 'Backspace', down: false });
+      }
+      return;
+    }
+    if (isComposing || it === 'insertCompositionText') return;
+    if ((it === 'insertText' || it === 'insertReplacementText' || it === 'insertFromPaste' || !it) && ev.data) {
+      resetImeSentinel();
+      sendTextWithNewlines(ev.data);
+      return;
+    }
+    const leftover = imeSink.value.startsWith(IME_SENTINEL) ? imeSink.value.slice(1) : imeSink.value;
+    if (imeSink.value.length === 0) {
+      resetImeSentinel();
       sendInput({ cmd: 'key', code: MAC_KEY_CODES.Backspace, key: 'Backspace', down: true });
       sendInput({ cmd: 'key', code: MAC_KEY_CODES.Backspace, key: 'Backspace', down: false });
-    } else {
-      imeSink.value = '';
+      return;
     }
+    resetImeSentinel();
+    if (leftover) sendTextWithNewlines(leftover);
   });
   imeSink.addEventListener('paste', (ev) => {
     if (!controlling) return;
     ev.preventDefault();
     const text = ev.clipboardData?.getData('text/plain') || '';
-    if (text) sendInput({ cmd: 'type', text });
+    if (text) sendTextWithNewlines(text);
   });
   imeSink.addEventListener('keydown', (ev) => {
-    if (!controlling || isComposing || ev.isComposing || ev.keyCode === 229) return;
+    if (!controlling) return;
+    if ((ev.key === 'Enter' || ev.key === 'Backspace' || ev.key === 'Tab') && ev.keyCode !== 229) {
+      const kcode = MAC_KEY_CODES[ev.code] ?? MAC_KEY_BY_KEY[ev.key];
+      if (kcode !== undefined) {
+        ev.preventDefault();
+        isComposing = false;
+        sendInput({ cmd: 'key', code: kcode, key: ev.key, codeName: ev.code || ev.key, down: true });
+        return;
+      }
+    }
+    if (isComposing || ev.isComposing || ev.keyCode === 229) return;
     // Allow printable characters without Ctrl/Meta/Alt to go through `input`/`compositionend` for perfect Korean IME!
     const hasMod = ev.ctrlKey || ev.metaKey || ev.altKey;
     if (!hasMod && ev.key && ev.key.length === 1) return;
@@ -781,20 +836,20 @@ POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
         return;
       }
     }
-    const code = MAC_KEY_CODES[ev.code];
+    const code = MAC_KEY_CODES[ev.code] ?? MAC_KEY_BY_KEY[ev.key];
     if (code !== undefined) {
       ev.preventDefault();
-      sendInput({ cmd: 'key', code, key: ev.key, codeName: ev.code, down: true });
+      sendInput({ cmd: 'key', code, key: ev.key, codeName: ev.code || ev.key, down: true });
     }
   });
   imeSink.addEventListener('keyup', (ev) => {
     if (!controlling || isComposing || ev.isComposing) return;
     const hasMod = ev.ctrlKey || ev.metaKey || ev.altKey;
     if (!hasMod && ev.key && ev.key.length === 1) return;
-    const code = MAC_KEY_CODES[ev.code];
+    const code = MAC_KEY_CODES[ev.code] ?? MAC_KEY_BY_KEY[ev.key];
     if (code !== undefined) {
       ev.preventDefault();
-      sendInput({ cmd: 'key', code, key: ev.key, codeName: ev.code, down: false });
+      sendInput({ cmd: 'key', code, key: ev.key, codeName: ev.code || ev.key, down: false });
     }
   });
 

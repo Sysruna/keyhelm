@@ -113,7 +113,10 @@ test('broker serves /console, /ssh_term.js, and /api/connections/:id/rdp-file wi
     assert.match(rootHtml, /id="mobile-sheet"/);
     assert.match(rootHtml, /id="mdock-zoom"/);
     assert.match(tileJs, /cycleZoom/);
+    assert.match(tileJs, /insertLineBreak/);
+    assert.match(tileJs, /IME_SENTINEL/);
     assert.match(streamJs, /cycleZoom/);
+    assert.match(streamJs, /insertLineBreak/);
     assert.match(rootHtml, /id="chat-drawer"/);
     assert.match(rootHtml, /id="mobile-tabs"/);
 

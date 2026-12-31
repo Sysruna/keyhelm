@@ -1784,9 +1784,14 @@ function sendActionToTile(rt, act) {
     }
     for (const ch of text) {
       const cp = ch.codePointAt(0);
-      if (cp >= 32 && cp <= 126) {
+      if (cp >= 32 && cp <= 0xff) {
         rt.client.sendKey(true, cp);
         rt.client.sendKey(false, cp);
+      } else if (cp > 0xff && cp <= 0x10ffff) {
+        // Standard RFB/X11 Unicode keysym (0x01000000 | codepoint)
+        const sym = 0x01000000 | cp;
+        rt.client.sendKey(true, sym);
+        rt.client.sendKey(false, sym);
       }
     }
     if (act.enter) {
@@ -1845,8 +1850,8 @@ function toggleOsKeyboardForTile(rt) {
     return;
   }
   if (rt.kind === 'agent') {
-    if (rt.state.viewOnly) {
-      topStatus('읽기 전용 모드 — 👁️ 버튼으로 제어 가능으로 전환한 뒤 키보드를 여세요');
+    if (rt.state.viewOnly || !rt.client?.controlling) {
+      topStatus('읽기 전용 또는 연결 중 — 👁️→🖱️ 제어 가능 전환 후 키보드를 여세요');
       return;
     }
     rt.client?.setNativeKeyboard?.(true);
