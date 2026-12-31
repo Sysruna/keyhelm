@@ -169,6 +169,16 @@ test('Broker HTTP /api/streams routes & MediaMTX auth webhook work end-to-end', 
     assert.equal(r.status, 200);
     const html = await r.text();
     assert.ok(html.includes('video'));
+    assert.ok(html.includes('imeSink'));
+    assert.ok(html.includes('multiGrid'));
+
+    // Unified agent action endpoint rejects viewer trying to type Korean, allows capture denial cleanly
+    r = await fetch(`${base}/api/streams/m1-macbook/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tkData.ticket}` },
+      body: JSON.stringify({ cmd: 'type', text: '안녕하세요' }),
+    });
+    assert.equal(r.status, 403);
   } finally {
     await srv.close();
     if (prevSecret === undefined) delete process.env.KEYHELM_STREAM_SECRET; else process.env.KEYHELM_STREAM_SECRET = prevSecret;

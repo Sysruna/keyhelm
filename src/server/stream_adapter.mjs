@@ -1,8 +1,9 @@
-// Thin WebRTC/Snapshot external streamer adapter for KeyHelm (zero-dep).
+// Thin WebRTC/Snapshot/Relay external streamer adapter for KeyHelm (zero-dep).
 // Enforces Control Plane / Data Plane separation:
 //  - KeyHelm stores host metadata, issues/verifies short-lived HMAC-SHA256 tickets,
-//    and orchestrates LeaseManager + HumanTakeover + fencing generations.
-//  - Real-time video packets NEVER pass through KeyHelm (or EreOn).
+//    and orchestrates LeaseManager + HumanTakeover + monotonic fencing generations.
+//  - Inside LAN: video packets flow directly Host <-> Browser (WebRTC WHEP).
+//  - Outside LAN (SSO HTTPS): optional ticket-gated relay via KeyHelm ONLY (never EreOn).
 import crypto from 'node:crypto';
 import { HumanTakeover, TAKEOVER_STATE } from './human_takeover.mjs';
 
@@ -64,8 +65,8 @@ export class StreamAdapter {
       onFence: ({ nodeId, reason, at }) => this._onFence(nodeId, reason, at),
     });
     this.hosts = new Map();
-    this.revokedJti = new Map(); // jti -> expiresAt
-    this.minFencingByNode = new Map(); // nodeId -> minimum accepted fencingToken for agent/control tickets
+    this.revokedJti = new Map();
+    this.minFencingByNode = new Map();
     this.events = [];
   }
 
@@ -100,23 +101,26 @@ export class StreamAdapter {
     this._record(nodeId, 'agent_fenced', { reason, minFencingToken: nextMin }, at);
   }
 
-  _hostView(h, now) {
+  _hostView(h, now, { includeInternal = false } = {}) {
     const ageMs = Math.max(0, now - h.lastHeartbeatAt);
     const status = ageMs >= OFFLINE_AFTER_MS ? 'offline' : ageMs >= STALE_AFTER_MS ? 'stale' : 'online';
     const lease = this.leaseManager.getLease(h.nodeId, now);
     const takeover = this.humanTakeover.packet(h.nodeId, now);
-    return {
+    const view = {
       nodeId: h.nodeId,
       label: h.label,
+      os: h.os,
       transport: h.transport,
       whepUrl: h.whepUrl,
       snapshotUrl: h.snapshotUrl,
       inputWsUrl: h.inputWsUrl,
+      relayAvailable: Boolean(h.relayBaseUrl),
       codecs: h.codecs,
       resolution: h.resolution,
       fps: h.fps,
       screenCaptureReady: h.screenCaptureReady,
       accessibilityReady: h.accessibilityReady,
+      accessibilityHint: h.accessibilityHint || null,
       mode: h.mode,
       metadata: h.metadata,
       registeredAt: h.registeredAt,
@@ -127,6 +131,8 @@ export class StreamAdapter {
       takeover,
       minFencingToken: this.minFencingByNode.get(h.nodeId) || 0,
     };
+    if (includeInternal) view.relayBaseUrl = h.relayBaseUrl;
+    return view;
   }
 
   registerHost(input = {}, now = null) {
@@ -138,30 +144,34 @@ export class StreamAdapter {
     const whepUrl = sanitizeHttpOrWsUrl(input.whepUrl, ['http:', 'https:']);
     const snapshotUrl = sanitizeHttpOrWsUrl(input.snapshotUrl, ['http:', 'https:']);
     const inputWsUrl = sanitizeHttpOrWsUrl(input.inputWsUrl, ['ws:', 'wss:']);
-    if (!whepUrl && !snapshotUrl) {
+    const relayBaseUrl = sanitizeHttpOrWsUrl(input.relayBaseUrl, ['http:', 'https:']);
+    if (!whepUrl && !snapshotUrl && !relayBaseUrl) {
       return { ok: false, error: 'missing_stream_endpoint' };
     }
-    const transport = whepUrl ? 'webrtc-whep' : 'snapshot';
+    const transport = whepUrl ? 'webrtc-whep' : (snapshotUrl ? 'snapshot' : 'relay');
     const prev = this.hosts.get(nodeId);
     const host = {
       nodeId,
       label: String(input.label || prev?.label || nodeId).slice(0, 80),
+      os: String(input.os || prev?.os || 'unknown').slice(0, 24),
       transport,
       whepUrl,
       snapshotUrl,
       inputWsUrl,
+      relayBaseUrl: relayBaseUrl ? relayBaseUrl.replace(/\/+$/, '') : (prev?.relayBaseUrl || null),
       codecs: Array.isArray(input.codecs) ? input.codecs.slice(0, 8).map(String) : (whepUrl ? ['H264'] : ['JPEG']),
       resolution: input.resolution ? String(input.resolution).slice(0, 32) : (prev?.resolution || null),
       fps: Number.isFinite(Number(input.fps)) ? Number(input.fps) : (prev?.fps || null),
       screenCaptureReady: input.screenCaptureReady === undefined ? (prev?.screenCaptureReady ?? false) : Boolean(input.screenCaptureReady),
       accessibilityReady: input.accessibilityReady === undefined ? (prev?.accessibilityReady ?? false) : Boolean(input.accessibilityReady),
+      accessibilityHint: input.accessibilityHint ? String(input.accessibilityHint).slice(0, 240) : (prev?.accessibilityHint || null),
       mode: String(input.mode || (whepUrl ? 'webrtc' : 'snapshot')).slice(0, 24),
-      metadata: (input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)) ? input.metadata : {},
+      metadata: (input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)) ? input.metadata : (prev?.metadata || {}),
       registeredAt: prev?.registeredAt || t,
-      lastHeartbeatAt: t,
+      lastHeartbeatAt: input.initialOffline ? 0 : t,
     };
     this.hosts.set(nodeId, host);
-    this._record(nodeId, 'host_registered', { transport, mode: host.mode }, t);
+    this._record(nodeId, 'host_registered', { transport, os: host.os, mode: host.mode }, t);
     return { ok: true, host: this._hostView(host, t) };
   }
 
@@ -176,17 +186,44 @@ export class StreamAdapter {
     if (input.resolution !== undefined) h.resolution = String(input.resolution).slice(0, 32);
     if (input.screenCaptureReady !== undefined) h.screenCaptureReady = Boolean(input.screenCaptureReady);
     if (input.accessibilityReady !== undefined) h.accessibilityReady = Boolean(input.accessibilityReady);
+    if (input.accessibilityHint !== undefined) h.accessibilityHint = input.accessibilityHint ? String(input.accessibilityHint).slice(0, 240) : null;
     return { ok: true, host: this._hostView(h, t) };
   }
 
-  getHost(nodeId, now = null) {
+  getHost(nodeId, now = null, opts = {}) {
     const h = this.hosts.get(String(nodeId || '').trim());
-    return h ? this._hostView(h, this._now(now)) : null;
+    return h ? this._hostView(h, this._now(now), opts) : null;
   }
 
-  listHosts(now = null) {
+  listHosts(now = null, opts = {}) {
     const t = this._now(now);
-    return Array.from(this.hosts.values()).map((h) => this._hostView(h, t));
+    return Array.from(this.hosts.values()).map((h) => this._hostView(h, t, opts));
+  }
+
+  async pollSeededHosts() {
+    const tasks = [];
+    for (const h of this.hosts.values()) {
+      if (!h.relayBaseUrl) continue;
+      tasks.push((async () => {
+        try {
+          const resp = await fetch(`${h.relayBaseUrl}/health`, { signal: AbortSignal.timeout(2500) });
+          if (!resp.ok) return;
+          const d = await resp.json();
+          if (d && d.ok) {
+            this.heartbeatHost({
+              nodeId: h.nodeId,
+              mode: d.mode || h.mode,
+              fps: d.fps ?? (d.mode === 'webrtc-avfoundation' ? 30 : d.mode === 'webrtc-pipe' ? 4 : h.fps),
+              resolution: d.resolution || h.resolution,
+              screenCaptureReady: d.screenCaptureReady,
+              accessibilityReady: d.accessibilityReady,
+              accessibilityHint: d.accessibilityHint,
+            });
+          }
+        } catch { /* host offline -> naturally ages to stale/offline */ }
+      })());
+    }
+    await Promise.allSettled(tasks);
   }
 
   issueTicket({ nodeId, actorId, role = 'viewer', ttlMs, scope = null, fencingToken = null, now = null } = {}) {
@@ -217,7 +254,6 @@ export class StreamAdapter {
         }
         boundFence = lease.fencingToken;
       } else {
-        // Human control ticket uses active lease fencing token or min+1 monotonic generation
         boundFence = Math.max(lease.fencingToken || 0, this.minFencingByNode.get(nid) || 0);
       }
     }
@@ -245,18 +281,7 @@ export class StreamAdapter {
       expiresAt: payload.exp,
       ttlMs: ttl,
       claims: { ...payload },
-      host: {
-        nodeId: host.nodeId,
-        label: host.label,
-        transport: host.transport,
-        whepUrl: host.whepUrl,
-        snapshotUrl: host.snapshotUrl,
-        inputWsUrl: host.inputWsUrl,
-        codecs: host.codecs,
-        mode: host.mode,
-        screenCaptureReady: host.screenCaptureReady,
-        accessibilityReady: host.accessibilityReady,
-      },
+      host: this._hostView(host, t),
       lease,
       takeover,
     };

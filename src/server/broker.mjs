@@ -78,6 +78,17 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
     },
   });
   const streamAdapter = new StreamAdapter({ leaseManager });
+  if (process.env.KEYHELM_SEED_HOSTS) {
+    try {
+      const seeds = JSON.parse(process.env.KEYHELM_SEED_HOSTS);
+      if (Array.isArray(seeds)) {
+        for (const s of seeds) streamAdapter.registerHost({ ...s, initialOffline: true });
+      }
+    } catch { /* ignore malformed seed env */ }
+  }
+  const pollTimer = setInterval(() => { streamAdapter.pollSeededHosts().catch(() => {}); }, 15_000);
+  pollTimer.unref?.();
+  if (process.env.KEYHELM_SEED_HOSTS) streamAdapter.pollSeededHosts().catch(() => {});
   const sweepTimer = setInterval(() => leaseManager.sweepExpired(), 1000);
   sweepTimer.unref?.();
 
@@ -369,7 +380,7 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
     layouts,
     vncSessions,
     listen: () => new Promise((resolve) => server.listen(port, host, () => resolve(server.address()))),
-    close: () => new Promise((resolve) => { for (const s of vncSessions) { try { s.close(); } catch {} } vncSessions.clear(); for (const r of wsRooms.values()) { r.node?.close(); for (const c of r.clients) c.ws.close(); } server.closeAllConnections?.(); server.close(() => resolve()); setTimeout(resolve, 20); }),
+    close: () => new Promise((resolve) => { clearInterval(pollTimer); clearInterval(sweepTimer); for (const s of vncSessions) { try { s.close(); } catch {} } vncSessions.clear(); for (const r of wsRooms.values()) { r.node?.close(); for (const c of r.clients) c.ws.close(); } server.closeAllConnections?.(); server.close(() => resolve()); setTimeout(resolve, 20); }),
   };
 }
 

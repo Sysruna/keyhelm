@@ -1,20 +1,27 @@
 (() => {
   const qs = new URLSearchParams(location.search);
-  const apiBase = (qs.get('apiBase') || '').replace(/\/+$/, '');
+  const inferredBase = location.pathname.startsWith('/remote') ? '/remote' : '';
+  const apiBase = (qs.get('apiBase') || inferredBase).replace(/\/+$/, '');
   const actorId = qs.get('actorId') || `browser-${Math.random().toString(36).slice(2, 8)}`;
 
   const el = (id) => document.getElementById(id);
   const hostSelect = el('hostSelect');
   const modeSelect = el('modeSelect');
+  const btnMulti = el('btnMulti');
   const btnConnect = el('btnConnect');
   const btnLease = el('btnLease');
   const btnTakeover = el('btnTakeover');
   const btnRelease = el('btnRelease');
   const btnPanic = el('btnPanic');
+  const btnFullscreen = el('btnFullscreen');
+  const btnAgentDoc = el('btnAgentDoc');
   const stage = el('stage');
+  const multiGrid = el('multiGrid');
+  const imeSink = el('imeSink');
   const video = el('video');
   const snap = el('snap');
   const banner = el('banner');
+  const clickHint = el('clickHint');
   const hostBadge = el('hostBadge');
   const modeBadge = el('modeBadge');
   const leaseBadge = el('leaseBadge');
@@ -24,6 +31,8 @@
   const statsText = el('statsText');
   const typeBar = el('typeBar');
   const typeInput = el('typeInput');
+  const agentDrawer = el('agentDrawer');
+  const agentSnippet = el('agentSnippet');
 
   let hosts = [];
   let activeHost = null;
@@ -31,14 +40,18 @@
   let ticketExpiresAt = 0;
   let fencingToken = 0;
   let controlling = false;
+  let multiMode = false;
+  let multiTickets = new Map(); // nodeId -> { ticket, exp }
+  let multiTimer = null;
   let pc = null;
   let whepResourceUrl = null;
   let snapTimer = null;
   let inputWs = null;
-  let pollTimer = null;
   let renewTimer = null;
+  let isComposing = false;
+  let lastMove = 0;
+  let activeTransport = 'idle';
 
-  // Browser KeyboardEvent.code -> macOS virtual keyCode
   const MAC_KEY_CODES = {
     KeyA:0, KeyS:1, KeyD:2, KeyF:3, KeyH:4, KeyG:5, KeyZ:6, KeyX:7, KeyC:8, KeyV:9, KeyB:11,
     KeyQ:12, KeyW:13, KeyE:14, KeyR:15, KeyY:16, KeyT:17, Digit1:18, Digit2:19, Digit3:20, Digit4:21,
@@ -47,6 +60,7 @@
     Quote:39, KeyK:40, Semicolon:41, Backslash:42, Comma:43, Slash:44, KeyN:45, KeyM:46, Period:47,
     Tab:48, Space:49, Backquote:50, Backspace:51, Escape:53, MetaRight:54, MetaLeft:55,
     ShiftLeft:56, CapsLock:57, AltLeft:58, ControlLeft:59, ShiftRight:60, AltRight:61, ControlRight:62,
+    F1:122, F2:120, F3:99, F4:118, F5:96, F6:97, F7:98, F8:100, F9:101, F10:109, F11:103, F12:111,
     Delete:117, Home:115, End:119, PageUp:116, PageDown:121,
     ArrowLeft:123, ArrowRight:124, ArrowDown:125, ArrowUp:126,
   };
@@ -59,6 +73,18 @@
 
   function setStatus(msg) { statusText.textContent = msg; }
 
+  function effectiveMode(host) {
+    const sel = modeSelect.value;
+    if (sel !== 'auto') return sel;
+    // On HTTPS portal (outside LAN), use relay so Cloudflare/mixed-content never breaks video.
+    if (location.protocol === 'https:') return host?.relayAvailable ? 'relay' : 'snapshot';
+    if (host?.whepUrl) return 'webrtc';
+    if (host?.snapshotUrl) return 'snapshot';
+    return 'relay';
+  }
+
+  function isMac(host) { return (host?.os || '').toLowerCase().includes('mac') || (host?.nodeId || '').startsWith('m1'); }
+
   async function api(path, opts = {}) {
     const r = await fetch(`${apiBase}${path}`, {
       headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
@@ -66,6 +92,21 @@
     });
     const d = await r.json().catch(() => ({}));
     return { status: r.status, data: d };
+  }
+
+  function updateAgentDoc() {
+    const nid = activeHost?.nodeId || 'm1-macbook';
+    const base = `${location.origin}${apiBase}`;
+    agentSnippet.textContent =
+`# 1) 제어 임대 획득 (호스트별 독립)
+POST ${base}/api/leases/acquire  {"nodeId":"${nid}","actorId":"agent-1","role":"agent","ttlMs":30000}
+# 2) 단기 티켓 발급 (60~300s HMAC-SHA256)
+POST ${base}/api/streams/tickets  {"nodeId":"${nid}","actorId":"agent-1","role":"agent"}
+# 3) 화면 캡처 / 한글 입력 / 클릭 / 패닉 (Authorization: Bearer <ticket>)
+POST ${base}/api/streams/${nid}/action  {"cmd":"capture"}
+POST ${base}/api/streams/${nid}/action  {"cmd":"type","text":"안녕하세요"}
+POST ${base}/api/streams/${nid}/action  {"cmd":"click","x":0.5,"y":0.5,"button":"left"}
+POST ${base}/api/streams/${nid}/action  {"cmd":"panic_release"}`;
   }
 
   function renderState(h) {
@@ -78,26 +119,33 @@
     leaseBadge.className = `pill ${lease.state === 'LOCKED_BY_CONTROLLER' ? 'ok' : ''}`;
     const tk = h.takeover || {};
     takeoverBadge.textContent = `state: ${tk.state || 'AGENT'}`;
-    takeoverBadge.className = `pill ${tk.state === 'HUMAN' ? 'warn' : tk.state === 'COUNTDOWN' ? 'warn' : ''}`;
+    takeoverBadge.className = `pill ${tk.state === 'HUMAN' || tk.state === 'COUNTDOWN' ? 'warn' : ''}`;
     stage.classList.toggle('amber', tk.border === 'amber');
     stage.classList.toggle('control', controlling && tk.border !== 'amber');
     btnRelease.disabled = tk.state !== 'HUMAN';
     btnLease.textContent = controlling ? '임대 해제' : '제어 임대';
 
     const sc = h.screenCaptureReady ? 'SC:OK' : 'SC:NO';
-    const ax = h.accessibilityReady ? 'AX:OK' : 'AX:권한필요(보기전용)';
+    const ax = h.accessibilityReady ? 'AX:OK' : 'AX:권한필요';
     tccBadge.textContent = `${sc} · ${ax}`;
     tccBadge.className = `pill ${h.screenCaptureReady && h.accessibilityReady ? 'ok' : h.screenCaptureReady ? 'warn' : 'err'}`;
 
+    clickHint.textContent = controlling
+      ? (h.accessibilityReady ? '직접 한글/영문/마우스 제어 중 (탭 전환 시 자동 키 해제)' : '보기 전용 — 권한 허용 필요')
+      : '보기 모드 · 상단 [제어 임대] 또는 [인간 인계] 클릭 시 조작 가능';
+
     if (tk.state === 'COUNTDOWN') {
-      setBanner(`인간 인계 카운트다운… ${Math.ceil((tk.remaining_ms || 0) / 1000)}s (클릭 시 즉시 인계)`, true);
+      setBanner(`인간 인계 카운트다운… ${Math.ceil((tk.remaining_ms || 0) / 1000)}s`, true);
+    } else if (tk.state === 'HUMAN' && !h.accessibilityReady) {
+      setBanner(h.accessibilityHint || 'M1 시스템 설정 → 개인정보 보호 → 손쉬운 사용에서 cgevent-helper 허용 필요 (Finder: Cmd+Shift+G)', true);
     } else if (tk.state === 'HUMAN') {
-      setBanner(h.accessibilityReady ? '인간 제어 중 (에이전트 펜스 아웃됨)' : '인간 인계됨 · macOS 손쉬운 사용(Accessibility) 허용 시 입력 가능', true);
+      setBanner('인간 제어 중 (에이전트 펜스 아웃됨)', true);
     } else if (!h.accessibilityReady && controlling) {
-      setBanner('보기 전용: M1 시스템 설정 → 개인정보 보호 → 손쉬운 사용에서 cgevent-helper 허용 필요', false);
+      setBanner(h.accessibilityHint || '보기 전용: M1 손쉬운 사용(Accessibility)에서 cgevent-helper 허용 필요', true);
     } else {
       setBanner('');
     }
+    updateAgentDoc();
   }
 
   async function refreshHosts() {
@@ -105,10 +153,76 @@
     if (status !== 200 || !data.ok) return;
     hosts = data.hosts || [];
     const want = hostSelect.value || qs.get('nodeId') || (hosts[0]?.nodeId || '');
-    hostSelect.innerHTML = hosts.map((h) => `<option value="${h.nodeId}">${h.label || h.nodeId} (${h.status})</option>`).join('');
+    hostSelect.innerHTML = hosts.map((h) => `<option value="${h.nodeId}">${h.label || h.nodeId} [${h.os || ''}] (${h.status})</option>`).join('');
     if (want && hosts.some((h) => h.nodeId === want)) hostSelect.value = want;
     const sel = hosts.find((h) => h.nodeId === hostSelect.value) || hosts[0];
     if (sel) renderState(sel);
+    if (multiMode) renderMultiGrid();
+  }
+
+  function renderMultiGrid() {
+    multiGrid.innerHTML = '';
+    for (const h of hosts) {
+      const card = document.createElement('div');
+      const isSel = activeHost && activeHost.nodeId === h.nodeId;
+      const tk = h.takeover || {};
+      const ls = h.lease || {};
+      card.className = `tile${isSel ? ' selected' : ''}${tk.border === 'amber' ? ' amber' : ls.state === 'LOCKED_BY_CONTROLLER' ? ' control' : ''}`;
+      card.innerHTML =
+        `<div class="tile-head"><strong>${h.label || h.nodeId}</strong>` +
+        `<span class="pill ${h.status === 'online' ? 'ok' : h.status === 'stale' ? 'warn' : 'err'}">${h.status}</span>` +
+        `<span class="pill">${ls.state === 'LOCKED_BY_CONTROLLER' ? `#${ls.fencingToken}` : 'IDLE'}</span>` +
+        `<span class="pill" style="margin-left:auto">${h.os || ''}</span></div>` +
+        `<div class="tile-body"><img id="mt_${h.nodeId}" alt="${h.label || h.nodeId}"></div>` +
+        `<div class="tile-foot"><span>${h.mode || h.transport || ''}</span><span>${h.accessibilityReady ? '제어가능' : '보기전용'}</span></div>`;
+      card.onclick = () => {
+        hostSelect.value = h.nodeId;
+        toggleMulti(false);
+        issueAndConnect('viewer');
+      };
+      multiGrid.appendChild(card);
+    }
+  }
+
+  async function refreshMultiFrames() {
+    if (!multiMode) return;
+    for (const h of hosts) {
+      if (h.status === 'offline') continue;
+      let rec = multiTickets.get(h.nodeId);
+      if (!rec || Date.now() > rec.exp - 15_000) {
+        const { status, data } = await api('/api/streams/tickets', {
+          method: 'POST',
+          body: JSON.stringify({ nodeId: h.nodeId, actorId, role: 'viewer', ttlMs: 120_000 }),
+        });
+        if (status === 200 && data.ok) {
+          rec = { ticket: data.ticket, exp: data.expiresAt, host: data.host };
+          multiTickets.set(h.nodeId, rec);
+        } else continue;
+      }
+      const img = document.getElementById(`mt_${h.nodeId}`);
+      if (!img) continue;
+      const baseSnap = (location.protocol === 'https:' || !rec.host.snapshotUrl)
+        ? `${apiBase}/api/streams/${h.nodeId}/frame.jpg`
+        : rec.host.snapshotUrl;
+      const sep = baseSnap.includes('?') ? '&' : '?';
+      img.src = `${baseSnap}${sep}ticket=${encodeURIComponent(rec.ticket)}&_=${Date.now()}`;
+    }
+  }
+
+  function toggleMulti(on = !multiMode) {
+    multiMode = on;
+    btnMulti.classList.toggle('active', multiMode);
+    stage.style.display = multiMode ? 'none' : 'flex';
+    multiGrid.classList.toggle('show', multiMode);
+    if (multiTimer) { clearInterval(multiTimer); multiTimer = null; }
+    if (multiMode) {
+      stopMedia();
+      closeInputWs();
+      renderMultiGrid();
+      refreshMultiFrames();
+      multiTimer = setInterval(refreshMultiFrames, 1200);
+      setStatus('멀티뷰: 모든 호스트 동시 시청 중 (타일 클릭 시 단일 제어 전환)');
+    }
   }
 
   function stopMedia() {
@@ -122,51 +236,50 @@
     if (inputWs) { try { inputWs.close(); } catch {} inputWs = null; }
   }
 
-  function startSnapshotFallback(host, tk) {
+  function startFramePolling(host, tk, isRelay) {
     stopMedia();
-    modeBadge.textContent = 'snapshot fallback';
-    modeBadge.className = 'pill warn';
+    activeTransport = isRelay ? 'relay' : 'snapshot';
+    modeBadge.textContent = isRelay ? 'HTTPS relay' : 'snapshot';
+    modeBadge.className = `pill ${isRelay ? 'ok' : 'warn'}`;
     video.style.display = 'none';
     snap.style.display = 'block';
-    if (!host.snapshotUrl) { setStatus('스냅샷 폴백 URL 없음'); return; }
+    const urlBase = isRelay
+      ? `${apiBase}/api/streams/${host.nodeId}/frame.jpg`
+      : (host.snapshotUrl || `${apiBase}/api/streams/${host.nodeId}/frame.jpg`);
     const loadOne = () => {
-      const sep = host.snapshotUrl.includes('?') ? '&' : '?';
-      snap.src = `${host.snapshotUrl}${sep}ticket=${encodeURIComponent(tk)}&_=${Date.now()}`;
+      const sep = urlBase.includes('?') ? '&' : '?';
+      snap.src = `${urlBase}${sep}ticket=${encodeURIComponent(tk)}&_=${Date.now()}`;
     };
     loadOne();
-    snapTimer = setInterval(loadOne, 700);
-    setStatus('저fps 스냅샷 폴백 동작 중 (WebRTC 불가 시 자동 전환)');
+    snapTimer = setInterval(loadOne, isRelay ? 350 : 500);
+    setStatus(isRelay ? 'HTTPS 릴레이 연결됨 (외부 어디서나 로그인 후 접근 가능)' : '저fps 스냅샷 폴백 동작 중');
   }
 
   async function startWebRtc(host, tk) {
     stopMedia();
+    activeTransport = 'webrtc';
     snap.style.display = 'none';
     video.style.display = 'block';
     modeBadge.textContent = 'webrtc connecting…';
     modeBadge.className = 'pill';
     if (!host.whepUrl) {
-      startSnapshotFallback(host, tk);
+      startFramePolling(host, tk, Boolean(host.relayAvailable));
       return;
     }
     try {
       pc = new RTCPeerConnection({ iceServers: [] });
       pc.addTransceiver('video', { direction: 'recvonly' });
       pc.ontrack = (ev) => {
-        if (ev.streams && ev.streams[0]) video.srcObject = ev.streams[0];
-        else video.srcObject = new MediaStream([ev.track]);
+        video.srcObject = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
       };
       pc.onconnectionstatechange = () => {
         if (!pc) return;
         const st = pc.connectionState;
         modeBadge.textContent = `webrtc: ${st}`;
-        modeBadge.className = `pill ${st === 'connected' ? 'ok' : st === 'failed' || st === 'disconnected' ? 'warn' : ''}`;
-        if (st === 'connected') setStatus('WebRTC H.264 직결 연결됨 (브라우저↔M1, 서버 무경유)');
-        if (st === 'failed') {
-          setStatus('WebRTC 연결 실패 → 스냅샷 폴백 자동 전환');
-          startSnapshotFallback(host, tk);
-        }
+        modeBadge.className = `pill ${st === 'connected' ? 'ok' : st === 'failed' ? 'warn' : ''}`;
+        if (st === 'connected') setStatus('WebRTC H.264 직결 연결됨 (브라우저↔호스트, 서버 무경유)');
+        if (st === 'failed') startFramePolling(host, tk, Boolean(host.relayAvailable));
       };
-
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       await new Promise((resolve) => {
@@ -176,7 +289,6 @@
           if (pc.iceGatheringState === 'complete') { clearTimeout(t); resolve(); }
         });
       });
-
       const sep = host.whepUrl.includes('?') ? '&' : '?';
       const whepResp = await fetch(`${host.whepUrl}${sep}ticket=${encodeURIComponent(tk)}`, {
         method: 'POST',
@@ -188,24 +300,22 @@
       if (loc) whepResourceUrl = new URL(loc, host.whepUrl).toString();
       const answerSdp = await whepResp.text();
       await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
-      setStatus('WHEP 시그널링 완료 · ICE 협상 중…');
     } catch (err) {
-      setStatus(`WebRTC 실패(${err.message}) → 스냅샷 폴백 전환`);
-      startSnapshotFallback(host, tk);
+      setStatus(`WebRTC 불가(${err.message}) → 자동 폴백`);
+      startFramePolling(host, tk, Boolean(host.relayAvailable));
     }
   }
 
   function openInputWs(host, tk) {
     closeInputWs();
-    if (!host.inputWsUrl) return;
+    if (location.protocol === 'https:' || !host.inputWsUrl) return; // HTTPS portal uses POST /api/streams/:id/action seamlessly
     const sep = host.inputWsUrl.includes('?') ? '&' : '?';
     inputWs = new WebSocket(`${host.inputWsUrl}${sep}ticket=${encodeURIComponent(tk)}&fencingToken=${fencingToken}`);
-    inputWs.onopen = () => setStatus('제어 채널 연결됨 (입력 임대 활성)');
     inputWs.onmessage = (ev) => {
       try {
         const d = JSON.parse(ev.data);
         if (!d.ok && d.error === 'accessibility_not_trusted') {
-          setBanner('보기 전용: M1 시스템 설정 → 개인정보 보호 → 손쉬운 사용 허용 필요', true);
+          setBanner(activeHost?.accessibilityHint || 'M1 손쉬운 사용(Accessibility) 허용 필요', true);
         } else if (!d.ok && (d.error === 'stale_fencing_token' || d.error === 'human_takeover_active')) {
           setBanner(`입력 차단: ${d.error}`, true);
         }
@@ -214,15 +324,29 @@
     inputWs.onclose = () => { inputWs = null; };
   }
 
-  function sendInput(payload) {
-    if (!controlling || !inputWs || inputWs.readyState !== 1) return;
-    inputWs.send(JSON.stringify({ ...payload, fencingToken }));
+  async function sendInput(payload) {
+    if (!controlling || !activeHost || !ticket) return null;
+    if (inputWs && inputWs.readyState === 1) {
+      inputWs.send(JSON.stringify({ ...payload, fencingToken }));
+      return { ok: true };
+    }
+    const r = await api(`/api/streams/${activeHost.nodeId}/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ticket}` },
+      body: JSON.stringify({ ...payload, fencingToken }),
+    });
+    if (r.status === 403 && (r.data?.error === 'human_takeover_active' || r.data?.error === 'stale_fencing_token')) {
+      setBanner(`입력 차단: ${r.data.error}`, true);
+    } else if (r.data?.error === 'accessibility_not_trusted') {
+      setBanner(activeHost.accessibilityHint || '보기 전용: 접근성 권한 필요', true);
+    }
+    return r.data;
   }
 
   async function issueAndConnect(role = 'viewer') {
     await refreshHosts();
     const nodeId = hostSelect.value;
-    if (!nodeId) { setStatus('등록된 스트림 호스트가 없습니다'); return; }
+    if (!nodeId) { setStatus('등록된 호스트가 없습니다'); return; }
     const { status, data } = await api('/api/streams/tickets', {
       method: 'POST',
       body: JSON.stringify({ nodeId, actorId, role, ttlMs: 120_000 }),
@@ -237,11 +361,17 @@
     controlling = role === 'human' || role === 'controller';
     renderState({ ...activeHost, ...data.host, lease: data.lease, takeover: data.takeover, status: activeHost?.status || 'online' });
 
-    if (modeSelect.value === 'snapshot') startSnapshotFallback(data.host, ticket);
-    else await startWebRtc(data.host, ticket);
+    const m = effectiveMode(data.host);
+    if (m === 'webrtc') await startWebRtc(data.host, ticket);
+    else if (m === 'relay') startFramePolling(data.host, ticket, true);
+    else startFramePolling(data.host, ticket, false);
 
-    if (controlling) openInputWs(data.host, ticket);
-    else closeInputWs();
+    if (controlling) {
+      openInputWs(data.host, ticket);
+      imeSink.focus({ preventScroll: true });
+    } else {
+      closeInputWs();
+    }
 
     if (renewTimer) clearInterval(renewTimer);
     renewTimer = setInterval(() => {
@@ -258,7 +388,7 @@
   }
 
   function normalizedCoords(ev) {
-    const target = modeSelect.value === 'snapshot' ? snap : video;
+    const target = activeTransport === 'webrtc' ? video : snap;
     const rect = target.getBoundingClientRect();
     const mediaW = target === video ? (video.videoWidth || rect.width) : (snap.naturalWidth || rect.width);
     const mediaH = target === video ? (video.videoHeight || rect.height) : (snap.naturalHeight || rect.height);
@@ -274,56 +404,160 @@
   }
 
   const mouseBtnName = (b) => (b === 2 ? 'right' : b === 1 ? 'middle' : 'left');
-  let lastMove = 0;
-  stage.addEventListener('pointermove', (ev) => {
+  imeSink.addEventListener('pointermove', (ev) => {
     const now = performance.now();
-    if (now - lastMove < 20) return;
+    if (now - lastMove < 25) return;
     lastMove = now;
     const p = normalizedCoords(ev);
     sendInput({ cmd: 'move', x: p.x, y: p.y });
   });
-  stage.addEventListener('pointerdown', (ev) => {
-    stage.focus();
+  imeSink.addEventListener('pointerdown', (ev) => {
+    imeSink.focus({ preventScroll: true });
+    if (!controlling) return;
     const p = normalizedCoords(ev);
     sendInput({ cmd: 'down', x: p.x, y: p.y, button: mouseBtnName(ev.button) });
   });
-  stage.addEventListener('pointerup', (ev) => {
+  imeSink.addEventListener('pointerup', (ev) => {
+    if (!controlling) return;
     const p = normalizedCoords(ev);
     sendInput({ cmd: 'up', x: p.x, y: p.y, button: mouseBtnName(ev.button) });
   });
-  stage.addEventListener('contextmenu', (ev) => { if (controlling) ev.preventDefault(); });
-  stage.addEventListener('wheel', (ev) => {
+  imeSink.addEventListener('dblclick', (ev) => {
+    if (!controlling) return;
+    const p = normalizedCoords(ev);
+    sendInput({ cmd: 'click', x: p.x, y: p.y, button: 'left', clicks: 2 });
+  });
+  imeSink.addEventListener('contextmenu', (ev) => { if (controlling) ev.preventDefault(); });
+  imeSink.addEventListener('wheel', (ev) => {
     if (!controlling) return;
     ev.preventDefault();
     sendInput({ cmd: 'wheel', dx: -Math.round(ev.deltaX), dy: -Math.round(ev.deltaY) });
   }, { passive: false });
-  stage.addEventListener('keydown', (ev) => {
+
+  // --- Direct Korean / CJK IME Composition Capture ---
+  imeSink.addEventListener('compositionstart', () => { isComposing = true; });
+  imeSink.addEventListener('compositionend', (ev) => {
+    isComposing = false;
+    const text = ev.data || imeSink.value;
+    imeSink.value = '';
+    if (controlling && text) sendInput({ cmd: 'type', text });
+  });
+  imeSink.addEventListener('input', (ev) => {
+    if (isComposing || !controlling) return;
+    if (ev.inputType === 'insertText' && ev.data) {
+      const text = ev.data;
+      imeSink.value = '';
+      // ASCII single chars without IME can be typed via unicode directly too!
+      sendInput({ cmd: 'type', text });
+    } else if (ev.inputType === 'deleteContentBackward') {
+      sendInput({ cmd: 'key', code: MAC_KEY_CODES.Backspace, key: 'Backspace', down: true });
+      sendInput({ cmd: 'key', code: MAC_KEY_CODES.Backspace, key: 'Backspace', down: false });
+    } else {
+      imeSink.value = '';
+    }
+  });
+  imeSink.addEventListener('paste', (ev) => {
     if (!controlling) return;
+    ev.preventDefault();
+    const text = ev.clipboardData?.getData('text/plain') || '';
+    if (text) sendInput({ cmd: 'type', text });
+  });
+  imeSink.addEventListener('keydown', (ev) => {
+    if (!controlling || isComposing || ev.isComposing || ev.keyCode === 229) return;
+    // Allow printable characters without Ctrl/Meta/Alt to go through `input`/`compositionend` for perfect Korean IME!
+    const hasMod = ev.ctrlKey || ev.metaKey || ev.altKey;
+    if (!hasMod && ev.key && ev.key.length === 1) return;
+    if (ev.key === 'HangulMode' || ev.code === 'Lang1' || ev.code === 'AltRight') {
+      if (ev.key === 'HangulMode' || ev.code === 'Lang1') {
+        ev.preventDefault();
+        triggerHanEng();
+        return;
+      }
+    }
     const code = MAC_KEY_CODES[ev.code];
     if (code !== undefined) {
       ev.preventDefault();
-      sendInput({ cmd: 'key', code, down: true });
+      sendInput({ cmd: 'key', code, key: ev.key, codeName: ev.code, down: true });
     }
   });
-  stage.addEventListener('keyup', (ev) => {
-    if (!controlling) return;
+  imeSink.addEventListener('keyup', (ev) => {
+    if (!controlling || isComposing || ev.isComposing) return;
+    const hasMod = ev.ctrlKey || ev.metaKey || ev.altKey;
+    if (!hasMod && ev.key && ev.key.length === 1) return;
     const code = MAC_KEY_CODES[ev.code];
     if (code !== undefined) {
       ev.preventDefault();
-      sendInput({ cmd: 'key', code, down: false });
+      sendInput({ cmd: 'key', code, key: ev.key, codeName: ev.code, down: false });
     }
   });
+
+  // Safety: never leave Ctrl/Cmd/Shift/Alt stuck when switching tabs or minimizing!
+  window.addEventListener('blur', () => { if (controlling) sendInput({ cmd: 'panic_release' }); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && controlling) sendInput({ cmd: 'panic_release' }); });
+
+  async function triggerHanEng() {
+    if (isMac(activeHost)) await sendInput({ cmd: 'combo', mods: ['ctrl'], code: 49, key: 'haneng' });
+    else await sendInput({ cmd: 'key', key: 'Hangul', codeName: 'HangulMode', down: true });
+  }
+
+  document.querySelectorAll('.quick-keys button').forEach((b) => {
+    b.onclick = async () => {
+      if (!controlling) { setStatus('먼저 [제어 임대] 또는 [인간 인계]를 클릭하세요'); return; }
+      const act = b.dataset.action;
+      const combo = b.dataset.combo;
+      const key = b.dataset.key;
+      const mod = isMac(activeHost) ? 'cmd' : 'ctrl';
+      if (act === 'haneng') await triggerHanEng();
+      else if (act === 'paste') {
+        try {
+          const text = await navigator.clipboard.readText();
+          if (text) await sendInput({ cmd: 'type', text });
+        } catch { setStatus('브라우저 클립보드 권한 필요 — 하단 입력창을 사용하세요'); }
+      } else if (act === 'copy') {
+        const res = await api(`/api/streams/${activeHost.nodeId}/action`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${ticket}` },
+          body: JSON.stringify({ cmd: 'clipboard_get', fencingToken }),
+        });
+        if (res.data?.ok && res.data.text !== undefined) {
+          try { await navigator.clipboard.writeText(res.data.text); setStatus(`클립보드 복사됨 (${res.data.text.length}자)`); } catch { typeInput.value = res.data.text; }
+        }
+      } else if (combo === 'copy') await sendInput({ cmd: 'combo', mods: [mod], code: 8, key: 'c' });
+      else if (combo === 'paste') await sendInput({ cmd: 'combo', mods: [mod], code: 9, key: 'v' });
+      else if (combo === 'undo') await sendInput({ cmd: 'combo', mods: [mod], code: 6, key: 'z' });
+      else if (combo === 'alttab') await sendInput({ cmd: 'combo', mods: [isMac(activeHost) ? 'cmd' : 'alt'], code: 48, key: 'Tab' });
+      else if (key === 'esc') { await sendInput({ cmd: 'key', code: 53, key: 'Escape', down: true }); await sendInput({ cmd: 'key', code: 53, key: 'Escape', down: false }); }
+      else if (key === 'enter') { await sendInput({ cmd: 'key', code: 36, key: 'Enter', down: true }); await sendInput({ cmd: 'key', code: 36, key: 'Enter', down: false }); }
+      imeSink.focus({ preventScroll: true });
+    };
+  });
+
   typeBar.addEventListener('submit', (ev) => {
     ev.preventDefault();
     const text = typeInput.value;
     if (!text) return;
+    if (!controlling) { setStatus('먼저 [제어 임대] 또는 [인간 인계]를 클릭하세요'); return; }
     sendInput({ cmd: 'type', text });
     typeInput.value = '';
-    stage.focus();
+    imeSink.focus({ preventScroll: true });
   });
 
-  btnConnect.onclick = () => issueAndConnect(controlling ? 'human' : 'viewer');
-  modeSelect.onchange = () => { if (activeHost && ticket) { if (modeSelect.value === 'snapshot') startSnapshotFallback(activeHost, ticket); else startWebRtc(activeHost, ticket); } };
+  btnMulti.onclick = () => toggleMulti(!multiMode);
+  btnConnect.onclick = () => { if (multiMode) toggleMulti(false); issueAndConnect(controlling ? 'human' : 'viewer'); };
+  hostSelect.onchange = () => { if (!multiMode) issueAndConnect('viewer'); };
+  modeSelect.onchange = () => {
+    if (!activeHost || !ticket) return;
+    const m = effectiveMode(activeHost);
+    if (m === 'webrtc') startWebRtc(activeHost, ticket);
+    else if (m === 'relay') startFramePolling(activeHost, ticket, true);
+    else startFramePolling(activeHost, ticket, false);
+  };
+  btnFullscreen.onclick = () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+    else document.exitFullscreen?.().catch(() => {});
+  };
+  btnAgentDoc.onclick = () => { updateAgentDoc(); agentDrawer.classList.toggle('show'); };
+
   btnLease.onclick = async () => {
     const nodeId = hostSelect.value;
     if (!nodeId) return;
@@ -374,6 +608,9 @@
     } catch {}
   }, 1500);
 
-  refreshHosts().then(() => { if (qs.get('autoconnect') === '1' && hosts.length) issueAndConnect('viewer'); });
-  pollTimer = setInterval(refreshHosts, 4000);
+  refreshHosts().then(() => {
+    if (qs.get('view') === 'multi') toggleMulti(true);
+    else if (qs.get('autoconnect') === '1' && hosts.length) issueAndConnect('viewer');
+  });
+  setInterval(refreshHosts, 4000);
 })();
