@@ -1,4 +1,4 @@
-// Zero-dependency Virtual Special Keypad dock & Runa AI Remote Assistant drawer.
+// Zero-dependency Virtual Special Keypad dock & AI Remote Assistant drawer.
 // Unified across AGENT (WebRTC/relay), VNC, RDP, and SSH tiles.
 
 const AI_MODE_KEY = 'kh_ai_mode';
@@ -166,7 +166,7 @@ export function initVkbdAndChat(bridge) {
     }
   });
 
-  // ---------------------------------------------------------------- Runa AI Chat Drawer
+  // ---------------------------------------------------------------- AI Assistant Chat Drawer
   const chatDrawer = document.getElementById('chat-drawer');
   const btnChat = document.getElementById('btn-chat');
   const chatClose = document.getElementById('chat-close');
@@ -191,7 +191,12 @@ export function initVkbdAndChat(bridge) {
       if (!r.ok) throw new Error(`http_${r.status}`);
       const d = await r.json();
       statusLoaded = true;
-      if (d?.brand && chatBrandEl) chatBrandEl.textContent = d.brand;
+      if (d?.brand) {
+        if (chatBrandEl) chatBrandEl.textContent = d.brand;
+        if (btnChat) { btnChat.textContent = `💬 ${d.brand}`; btnChat.title = `${d.brand} 원격 어시스턴트 열기/닫기`; }
+        if (chatDrawer) chatDrawer.setAttribute('aria-label', `${d.brand} 원격 어시스턴트`);
+        if (chatInput) chatInput.placeholder = `${d.brand}에게 원격 제어 질문…`;
+      }
       assistantEnabled = Boolean(d?.enabled);
       if (chatModeSel && Array.isArray(d?.modes) && d.modes.length) {
         const saved = (() => { try { return localStorage.getItem(AI_MODE_KEY); } catch { return ''; } })();
@@ -288,7 +293,7 @@ export function initVkbdAndChat(bridge) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 45_000);
     try {
-      const mode = chatModeSel?.value || 'runa-default';
+      const mode = chatModeSel?.value || chatModeSel?.options?.[0]?.value || 'default';
       const r = await fetch(`${base}/api/assistant/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

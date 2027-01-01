@@ -1,16 +1,51 @@
 // Zero-dependency OpenAI-compatible AI Remote Assistant endpoint for KeyHelm.
-// Connects to any configured OpenAI-compatible gateway (e.g. Runa Hub's /v1).
+// Connects to any configured OpenAI-compatible gateway (set KEYHELM_LLM_BASE_URL).
+// Optional KEYHELM_LLM_MODES JSON array customizes logical routing mode IDs/labels at runtime.
 // Strict model privacy: exposes ONLY logical routing mode IDs to the browser,
 // never raw upstream provider/model identifiers.
 
+const MODE_ID_RE = /^[a-zA-Z0-9._:/-]{1,64}$/;
+
 export const LOGICAL_MODES = Object.freeze([
-  Object.freeze({ id: 'runa-default', label: '루나 자동', desc: '균형 잡힌 기본 라우팅' }),
-  Object.freeze({ id: 'runa-fast', label: '루나 고속', desc: '빠른 단축키·명령어 응답' }),
-  Object.freeze({ id: 'runa-coding', label: '루나 터미널·코딩', desc: 'SSH 명령·스크립트·디버깅 특화' }),
-  Object.freeze({ id: 'runa-reasoning', label: '루나 심층 추론', desc: '복합 장애 원인 분석·설계' }),
+  Object.freeze({ id: 'default', label: '자동', desc: '균형 잡힌 기본 라우팅' }),
+  Object.freeze({ id: 'fast', label: '고속', desc: '빠른 단축키·명령어 응답' }),
+  Object.freeze({ id: 'coding', label: '터미널·코딩', desc: 'SSH 명령·스크립트·디버깅 특화' }),
+  Object.freeze({ id: 'reasoning', label: '심층 추론', desc: '복합 장애 원인 분석·설계', temperature: 0.25 }),
 ]);
 
-const ALLOWED_MODE_IDS = new Set(LOGICAL_MODES.map((m) => m.id));
+export function resolveModes(override) {
+  let rawList = null;
+  if (Array.isArray(override)) {
+    rawList = override;
+  } else {
+    const envRaw = String(process.env.KEYHELM_LLM_MODES || '').trim();
+    if (envRaw) {
+      try {
+        const parsed = JSON.parse(envRaw);
+        if (Array.isArray(parsed)) rawList = parsed;
+      } catch { /* fallback to generic defaults */ }
+    }
+  }
+  if (!rawList || !rawList.length) return LOGICAL_MODES;
+  const out = [];
+  const seen = new Set();
+  for (const item of rawList.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || '').trim();
+    if (!MODE_ID_RE.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const entry = {
+      id,
+      label: String(item.label || id).trim().slice(0, 40),
+      desc: String(item.desc || '').trim().slice(0, 120),
+    };
+    if (typeof item.temperature === 'number' && item.temperature >= 0 && item.temperature <= 2) {
+      entry.temperature = item.temperature;
+    }
+    out.push(Object.freeze(entry));
+  }
+  return out.length ? Object.freeze(out) : LOGICAL_MODES;
+}
 const ALLOWED_ACTIONS = new Set(['type_text', 'send_key', 'open_host', 'set_preset']);
 const ALLOWED_PRESETS = new Set(['auto', '1x1', '2x2', '3x3', 'cols', 'free']);
 const MAX_BODY_BYTES = 32 * 1024;
@@ -56,11 +91,13 @@ function readJson(req, maxBytes = MAX_BODY_BYTES) {
 function resolveLlmConfig(override) {
   const baseUrl = String(override?.baseUrl ?? process.env.KEYHELM_LLM_BASE_URL ?? '').trim().replace(/\/+$/, '');
   const apiKey = String(override?.apiKey ?? process.env.KEYHELM_LLM_API_KEY ?? '').trim();
-  const brand = String(override?.brand ?? process.env.KEYHELM_LLM_BRAND ?? 'Runa AI').trim() || 'Runa AI';
+  const brand = String(override?.brand ?? process.env.KEYHELM_LLM_BRAND ?? 'AI Assistant').trim() || 'AI Assistant';
+  const modes = resolveModes(override?.modes);
   return {
     baseUrl,
     apiKey,
     brand,
+    modes,
     enabled: Boolean(baseUrl),
   };
 }
@@ -168,7 +205,7 @@ export async function handleAssistantRequest({ req, res, url, llmConfig } = {}) 
       ok: true,
       enabled: cfg.enabled,
       brand: cfg.brand,
-      modes: LOGICAL_MODES,
+      modes: cfg.modes,
     });
     return true;
   }
@@ -197,8 +234,11 @@ export async function handleAssistantRequest({ req, res, url, llmConfig } = {}) 
     sendJson(res, 400, { ok: false, error: 'messages_required' });
     return true;
   }
-  const reqMode = String(body.mode || 'runa-default').trim();
-  const mode = ALLOWED_MODE_IDS.has(reqMode) ? reqMode : 'runa-default';
+  const allowedIds = new Set(cfg.modes.map((m) => m.id));
+  const defaultModeId = cfg.modes[0]?.id || 'default';
+  const reqMode = String(body.mode || defaultModeId).trim();
+  const mode = allowedIds.has(reqMode) ? reqMode : defaultModeId;
+  const activeModeObj = cfg.modes.find((m) => m.id === mode);
 
   const systemPrompt = buildSystemPrompt(cfg.brand, body.context);
   const headers = { 'Content-Type': 'application/json' };
@@ -214,7 +254,7 @@ export async function handleAssistantRequest({ req, res, url, llmConfig } = {}) 
       body: JSON.stringify({
         model: mode,
         messages: [{ role: 'system', content: systemPrompt }, ...userMessages],
-        temperature: mode === 'runa-reasoning' ? 0.25 : 0.35,
+        temperature: typeof activeModeObj?.temperature === 'number' ? activeModeObj.temperature : (/(?:reason|think)/i.test(mode) ? 0.25 : 0.35),
         max_tokens: 900,
         stream: false,
       }),

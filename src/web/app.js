@@ -1739,7 +1739,7 @@ function setupInput(rt) {
   }, { passive: false });
 }
 
-// ---------------------------------------------------------------- unified key/text dispatch (vkbd + Runa AI)
+// ---------------------------------------------------------------- unified key/text dispatch (vkbd + AI Assistant)
 
 const SPECIAL_KEYSYM = {
   Escape: 0xff1b, Tab: 0xff09, Enter: 0xff0d, Backspace: 0xff08, Delete: 0xffff,
