@@ -13,8 +13,13 @@ import { McpRouter } from './mcp_router.mjs';
 import { handleMcpRequest } from './mcp_api.mjs';
 import { ConnectionStore, LayoutStore, handleVncApiRequest } from './vnc_store.mjs';
 import { createVncProxySession } from './vnc_proxy.mjs';
+import { createSshProxySession } from './ssh_proxy.mjs';
+import { createRdpProxySession } from './rdp_proxy.mjs';
+import { StreamAdapter } from './stream_adapter.mjs';
+import { handleStreamsRequest } from './streams_api.mjs';
+import { handleAssistantRequest } from './assistant_api.mjs';
 
-export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs = 10000, dataDir = process.env.KEYHELM_DATA_DIR } = {}) {
+export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs = 10000, dataDir = process.env.KEYHELM_DATA_DIR, llmConfig } = {}) {
   const nodes = new Map();
   // VNC connection profiles & wall layouts persist outside the repo (mode 0600).
   const connections = new ConnectionStore({ dataDir });
@@ -75,6 +80,18 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
       }
     },
   });
+  const streamAdapter = new StreamAdapter({ leaseManager });
+  if (process.env.KEYHELM_SEED_HOSTS) {
+    try {
+      const seeds = JSON.parse(process.env.KEYHELM_SEED_HOSTS);
+      if (Array.isArray(seeds)) {
+        for (const s of seeds) streamAdapter.registerHost({ ...s, initialOffline: true });
+      }
+    } catch { /* ignore malformed seed env */ }
+  }
+  const pollTimer = setInterval(() => { streamAdapter.pollSeededHosts().catch(() => {}); }, 15_000);
+  pollTimer.unref?.();
+  if (process.env.KEYHELM_SEED_HOSTS) streamAdapter.pollSeededHosts().catch(() => {});
   const sweepTimer = setInterval(() => leaseManager.sweepExpired(), 1000);
   sweepTimer.unref?.();
 
@@ -157,7 +174,28 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
     }
 
     const pName = new URL(req.url || "/", "http://localhost").pathname;
-    if (req.method === "GET" && (pName === "/" || ["/app.js","/worker.js","/protocol.js","/input_capture.js","/rfb_client.js"].includes(pName))) { const fName = pName === "/" ? "index.html" : pName.slice(1); const ct = fName.endsWith(".html") ? "text/html; charset=utf-8" : "application/javascript; charset=utf-8"; const fp = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../web", fName); res.writeHead(200, { "Content-Type": ct, "Cache-Control": "no-store" }); res.end(fs.readFileSync(fp)); return; }
+    const STATIC_WEB = {
+      '/': 'index.html',
+      '/console': 'index.html',
+      '/app.js': 'app.js',
+      '/worker.js': 'worker.js',
+      '/protocol.js': 'protocol.js',
+      '/input_capture.js': 'input_capture.js',
+      '/rfb_client.js': 'rfb_client.js',
+      '/ssh_term.js': 'ssh_term.js',
+      '/stream_tile.js': 'stream_tile.js',
+      '/vkbd_chat.js': 'vkbd_chat.js',
+      '/stream': 'stream.html',
+      '/stream.js': 'stream.js',
+    };
+    if (req.method === 'GET' && Object.prototype.hasOwnProperty.call(STATIC_WEB, pName)) {
+      const fName = STATIC_WEB[pName];
+      const ct = fName.endsWith('.html') ? 'text/html; charset=utf-8' : 'application/javascript; charset=utf-8';
+      const fp = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../web', fName);
+      res.writeHead(200, { 'Content-Type': ct, 'Cache-Control': 'no-store' });
+      res.end(fs.readFileSync(fp));
+      return;
+    }
     if (await handleVncApiRequest({ req, res, url, connections, layouts })) return;
     if (req.method === 'GET' && url.pathname === '/api/leases') {
       return sendJson(res, 200, { ok: true, leases: leaseManager.listLeases() });
@@ -211,6 +249,8 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
       }
       return sendJson(res, 200, { ok: true, ts: Date.now(), rooms, leases: leaseManager.listLeases() });
     }
+    if (await handleStreamsRequest({ req, res, url, streamAdapter })) return;
+    if (await handleAssistantRequest({ req, res, url, llmConfig })) return;
     if (await handleBridgesRequest({ req, res, url, nodes, adapters })) return;
     if (await handleAdaptersRequest({ req, res, url, nodes, adapters })) return;
     if (await handleMcpRequest({ req, res, url, router: mcpRouter })) return;
@@ -238,6 +278,50 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
       const ws = acceptWebSocket(req, socket);
       if (!ws) return;
       const session = createVncProxySession({ ws, connection: conn, viewOnly });
+      vncSessions.add(session);
+      ws.on('close', () => vncSessions.delete(session));
+      return;
+    }
+    if (url.pathname === '/api/ssh-proxy') {
+      const id = url.searchParams.get('id') || url.searchParams.get('connectionId') || '';
+      const conn = connections.getWithSecret(id);
+      if (!conn) {
+        socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      if ((conn.protocol || '') !== 'ssh') {
+        socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const ws = acceptWebSocket(req, socket);
+      if (!ws) return;
+      const cols = Number(url.searchParams.get('cols') || 100);
+      const rows = Number(url.searchParams.get('rows') || 30);
+      const session = createSshProxySession({ ws, connection: conn, dataDir: connections.dataDir, cols, rows });
+      vncSessions.add(session);
+      ws.on('close', () => vncSessions.delete(session));
+      return;
+    }
+    if (url.pathname === '/api/rdp-proxy') {
+      const id = url.searchParams.get('id') || url.searchParams.get('connectionId') || '';
+      const conn = connections.getWithSecret(id);
+      if (!conn) {
+        socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      if ((conn.protocol || '') !== 'rdp') {
+        socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const vp = url.searchParams.get('viewOnly');
+      const viewOnly = vp === null ? conn.viewOnly !== false : !(vp === '0' || vp === 'false');
+      const ws = acceptWebSocket(req, socket);
+      if (!ws) return;
+      const session = createRdpProxySession({ ws, connection: conn, viewOnly });
       vncSessions.add(session);
       ws.on('close', () => vncSessions.delete(session));
       return;
@@ -360,11 +444,12 @@ export function createBrokerServer({ port = 8806, host = '127.0.0.1', leaseTtlMs
     adapters,
     failsafe,
     mcpRouter,
+    streamAdapter,
     connections,
     layouts,
     vncSessions,
     listen: () => new Promise((resolve) => server.listen(port, host, () => resolve(server.address()))),
-    close: () => new Promise((resolve) => { for (const s of vncSessions) { try { s.close(); } catch {} } vncSessions.clear(); for (const r of wsRooms.values()) { r.node?.close(); for (const c of r.clients) c.ws.close(); } server.closeAllConnections?.(); server.close(() => resolve()); setTimeout(resolve, 20); }),
+    close: () => new Promise((resolve) => { clearInterval(pollTimer); clearInterval(sweepTimer); for (const s of vncSessions) { try { s.close(); } catch {} } vncSessions.clear(); for (const r of wsRooms.values()) { r.node?.close(); for (const c of r.clients) c.ws.close(); } server.closeAllConnections?.(); server.close(() => resolve()); setTimeout(resolve, 20); }),
   };
 }
 

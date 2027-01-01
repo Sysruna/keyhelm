@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+  <title>KeyHelm — Multi-Host Remote Console</title>
+  <style>
+    :root { --bg:#050a17; --panel:#0f172a; --panel2:#0b1220; --line:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --accent:#38bdf8; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:13px/1.4 system-ui,-apple-system,sans-serif; height:100dvh; display:flex; flex-direction:column; overflow:hidden; }
+    header { display:flex; align-items:center; gap:5px; flex-wrap:wrap; padding:4px 8px; background:var(--panel); border-bottom:1px solid var(--line); }
+    .brand { font-weight:700; letter-spacing:.02em; margin-right:4px; color:#f8fafc; }
+    .pill { font-size:11px; padding:2px 8px; border-radius:999px; background:#1e293b; color:var(--muted); border:1px solid var(--line); white-space:nowrap; }
+    .pill.ok { color:#86efac; border-color:#166534; background:#052e16; }
+    .pill.warn { color:#fde68a; border-color:#92400e; background:#451a03; }
+    .pill.err { color:#fca5a5; border-color:#991b1b; background:#450a0a; }
+    .controls { display:flex; gap:5px; flex-wrap:wrap; margin-left:auto; align-items:center; }
+    button, select { background:#1e293b; color:var(--text); border:1px solid #334155; border-radius:6px; padding:4px 9px; font-size:12px; cursor:pointer; }
+    button:hover { border-color:var(--accent); }
+    button:disabled { opacity:.45; cursor:not-allowed; }
+    button.primary { background:#0369a1; border-color:#0ea5e9; }
+    button.warn { background:#92400e; border-color:#f59e0b; color:#fef3c7; }
+    button.danger { background:#991b1b; border-color:#ef4444; color:#fee2e2; font-weight:700; }
+    button.active { background:#0f766e; border-color:#14b8a6; }
+
+    .workspace { position:relative; flex:1; min-height:0; display:flex; flex-direction:column; padding:0; gap:0; background:#000; }
+    .single-stage { position:relative; flex:1; min-height:0; display:flex; align-items:center; justify-content:center; border:0; border-radius:0; overflow:hidden; background:#000; transition:box-shadow .15s; }
+    .single-stage.amber { box-shadow:0 0 0 2px var(--warn) inset; }
+    .single-stage.control { box-shadow:0 0 0 2px var(--ok) inset; }
+    video, img.screen { max-width:100%; max-height:100%; width:100%; height:100%; object-fit:contain; user-select:none; background:#000; pointer-events:none; }
+    img.screen { display:none; }
+    /* Invisible IME sink positioned over stage so typing Korean/CJK directly on screen works naturally */
+    #imeSink { position:absolute; inset:0; width:100%; height:100%; opacity:0.001; background:transparent; color:transparent; caret-color:transparent; border:0; outline:0; resize:none; cursor:crosshair; font-size:16px; z-index:2; touch-action:pan-x pan-y pinch-zoom; }
+    .single-stage.control #imeSink { touch-action:pinch-zoom; }
+    #vCursor { position:absolute; width:18px; height:18px; margin:-9px 0 0 -9px; border-radius:50%; border:2px solid #38bdf8; background:rgba(56,189,248,.22); box-shadow:0 0 0 1px rgba(0,0,0,.6); pointer-events:none; display:none; z-index:4; }
+    #vCursor.drag { border-color:#22c55e; background:rgba(34,197,94,.3); }
+    .touch-bar { display:none; gap:5px; padding:5px 8px; background:#0b1220; border-top:1px solid var(--line); justify-content:center; flex-wrap:wrap; }
+    .touch-bar.show { display:flex; }
+    .touch-bar button { padding:6px 12px; font-size:12px; }
+    .banner { position:absolute; top:10px; left:50%; transform:translateX(-50%); padding:6px 12px; border-radius:8px; font-size:12px; font-weight:600; background:rgba(15,23,42,.92); border:1px solid var(--line); color:var(--text); pointer-events:none; display:none; z-index:6; max-width:94%; text-align:center; }
+    .banner.show { display:block; }
+    .banner.amber { background:rgba(120,53,15,.95); border-color:var(--warn); color:#fef3c7; }
+    .click-hint { position:absolute; bottom:10px; right:10px; padding:4px 9px; border-radius:6px; font-size:11px; background:rgba(15,23,42,.82); border:1px solid #334155; color:#cbd5e1; z-index:5; pointer-events:none; }
+
+    /* Multi-view grid (independent per-host leases, simultaneous watch) */
+    .multi-grid { display:none; flex:1; min-height:0; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:8px; overflow:auto; align-content:start; }
+    .multi-grid.show { display:grid; }
+    .tile { background:var(--panel2); border:2px solid var(--line); border-radius:8px; overflow:hidden; display:flex; flex-direction:column; cursor:pointer; }
+    .tile.selected { border-color:var(--accent); }
+    .tile.amber { border-color:var(--warn); }
+    .tile.control { border-color:var(--ok); }
+    .tile-head { display:flex; align-items:center; gap:6px; padding:6px 8px; background:var(--panel); border-bottom:1px solid var(--line); font-size:12px; }
+    .tile-body { position:relative; aspect-ratio:16/10; background:#000; display:flex; align-items:center; justify-content:center; }
+    .tile-body img { width:100%; height:100%; object-fit:contain; }
+    .tile-foot { padding:4px 8px; font-size:11px; color:var(--muted); display:flex; justify-content:space-between; }
+
+    .drawer { display:none; background:var(--panel); border-top:1px solid var(--line); padding:8px 12px; font-size:12px; max-height:170px; overflow:auto; }
+    .drawer.show { display:block; }
+    .drawer pre { margin:4px 0 0; padding:6px 8px; background:#020617; border:1px solid var(--line); border-radius:6px; overflow-x:auto; font-size:11px; color:#bae6fd; }
+
+    footer { display:flex; gap:5px; flex-wrap:wrap; align-items:center; padding:4px 8px; font-size:12px; color:var(--muted); background:var(--panel); border-top:1px solid var(--line); }
+    .quick-keys { display:flex; gap:4px; flex-wrap:wrap; }
+    .quick-keys button { padding:3px 7px; font-size:11px; }
+    #typeBar { display:flex; gap:4px; align-items:center; margin-left:auto; }
+    #typeInput { width:170px; max-width:34vw; background:var(--panel2); color:var(--text); border:1px solid #334155; border-radius:6px; padding:3px 7px; font-size:12px; }
+    .m-only { display:none; }
+    .m-dock { display:none; flex:0 0 auto; align-items:center; justify-content:space-around; gap:3px; padding:4px 5px calc(4px + env(safe-area-inset-bottom, 0px)); background:#0b1220; border-top:1px solid #334155; }
+    .m-dock button { flex:1 1 0; padding:6px 2px; font-size:11px; border-radius:8px; }
+    .m-menu-bd { position:fixed; inset:0; background:rgba(2,6,23,.62); z-index:40; }
+    .m-menu { position:fixed; left:0; right:0; bottom:0; z-index:41; background:#0b1220; border-top:1px solid #334155; border-radius:14px 14px 0 0; padding:10px 12px calc(12px + env(safe-area-inset-bottom, 0px)); display:flex; flex-wrap:wrap; gap:6px; max-height:70dvh; overflow-y:auto; }
+    @media (max-width:760px) {
+      header { padding:4px 6px; gap:4px; flex-wrap:nowrap; overflow:hidden; }
+      header .pill:not(#hostBadge):not(#modeBadge) { display:none; }
+      .controls { display:none; }
+      .m-only { display:inline-flex; align-items:center; justify-content:center; margin-left:auto; }
+      .m-dock { display:flex; }
+      footer { display:none; }
+      #btnZoom { display:none; }
+      button, select { padding:5px 8px; font-size:12px; }
+      input, select, textarea { font-size:16px !important; }
+      .m-menu.open .controls { display:flex !important; width:100%; margin:0; flex-wrap:wrap; }
+      .m-menu.open footer { display:flex !important; width:100%; padding:4px 0; border-top:1px solid var(--line); }
+      .m-menu.open #typeBar { width:100%; margin:0; }
+      .m-menu.open #typeInput { flex:1; max-width:none; }
+    }
+    body.embed header { padding:4px 6px; gap:4px; background:#0b1220; }
+    body.embed .hide-embed { display:none !important; }
+    body.embed .workspace { padding:0; gap:0; }
+    body.embed .single-stage { border-radius:0; border-width:2px; }
+    body.embed footer { padding:4px 6px; font-size:11px; }
+    body.embed .pill { font-size:10px; padding:1px 6px; }
+    body.embed button, body.embed select { padding:2px 6px; font-size:11px; }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="brand hide-embed">KeyHelm Remote</span>
+    <a href="./" class="hide-embed" style="text-decoration:none;background:#0c4a6e;border:1px solid #0284c7;color:#e0f2fe;border-radius:6px;padding:4px 9px;font-size:12px;font-weight:600">← 통합 원격 콘솔</a>
+    <span id="hostBadge" class="pill hide-embed">host: -</span>
+    <span id="modeBadge" class="pill">idle</span>
+    <span id="leaseBadge" class="pill">lease: IDLE</span>
+    <span id="takeoverBadge" class="pill">state: AGENT</span>
+    <span id="tccBadge" class="pill">TCC: ?</span>
+    <div class="controls">
+      <button id="btnMulti" class="hide-embed" title="모든 호스트 동시 시청">멀티뷰</button>
+      <button id="btnInputMode" title="마우스/터치 입력 모드 전환">🖱️ 마우스</button>
+      <button id="btnOsKbd" title="모바일 OS 키보드 수동 열기/닫기">⌨️↑ OS키보드</button>
+      <button id="btnZoom" title="화면 확대/축소 (1×→2×→3×)">🔍 1×</button>
+      <select id="hostSelect" class="hide-embed" aria-label="호스트 선택"></select>
+      <select id="modeSelect" aria-label="전송 모드">
+        <option value="auto">자동 (LAN WebRTC / 외부 릴레이)</option>
+        <option value="webrtc">WebRTC (H.264 직결)</option>
+        <option value="relay">HTTPS 릴레이 (어디서나)</option>
+        <option value="snapshot">Snapshot 폴백</option>
+      </select>
+      <button id="btnConnect" class="primary">연결</button>
+      <button id="btnLease">제어 임대</button>
+      <button id="btnTakeover" class="warn">인간 인계</button>
+      <button id="btnRelease" disabled>에이전트 복귀</button>
+      <button id="btnPanic" class="danger">에이전트 중지</button>
+      <button id="btnFullscreen">전체화면</button>
+      <button id="btnAgentDoc">에이전트 API</button>
+    </div>
+    <button id="btnMobileMore" class="m-only" title="메뉴 열기">⋮</button>
+  </header>
+
+  <main class="workspace">
+    <div id="stage" class="single-stage">
+      <video id="video" autoplay playsinline muted></video>
+      <img id="snap" class="screen" alt="Remote Screen">
+      <textarea id="imeSink" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="원격 화면 직접 입력 영역"></textarea>
+      <div id="vCursor"></div>
+      <div id="banner" class="banner"></div>
+      <div id="clickHint" class="click-hint">화면 직접 한글 입력 활성 · 제어 임대 후 클릭</div>
+    </div>
+    <div id="multiGrid" class="multi-grid"></div>
+  </main>
+
+  <div id="touchBar" class="touch-bar">
+    <button id="tbLeft">좌클릭</button>
+    <button id="tbDbl">더블클릭</button>
+    <button id="tbRight">우클릭</button>
+    <button id="tbDrag">드래그 잠금</button>
+    <button id="tbUp">스크롤 ↑</button>
+    <button id="tbDown">스크롤 ↓</button>
+  </div>
+
+  <section id="agentDrawer" class="drawer">
+    <strong>AI 에이전트 통합 API (M1 · Ubuntu · Windows 공통, 티켓+펜싱 강제)</strong>
+    <pre id="agentSnippet"></pre>
+  </section>
+
+  <footer>
+    <div class="quick-keys">
+      <button data-action="haneng" title="한/영 전환">한/영</button>
+      <button data-action="paste" title="내 클립보드 원격 입력">붙여넣기</button>
+      <button data-action="copy" title="원격 클립보드 가져오기">복사</button>
+      <button data-combo="copy">Ctrl/⌘+C</button>
+      <button data-combo="paste">Ctrl/⌘+V</button>
+      <button data-combo="undo">Ctrl/⌘+Z</button>
+      <button data-combo="alttab">Alt/⌘+Tab</button>
+      <button data-key="esc">Esc</button>
+      <button data-key="enter">Enter</button>
+    </div>
+    <span id="statusText">준비됨</span>
+    <span id="statsText"></span>
+    <form id="typeBar">
+      <input id="typeInput" type="text" placeholder="긴 한글/문장 일괄 입력" autocomplete="off">
+      <button type="submit">전송</button>
+    </form>
+  </footer>
+
+  <nav id="mStreamDock" class="m-dock" aria-label="모바일 제어 바">
+    <button type="button" id="mDockCtrl">👁️ 제어</button>
+    <button type="button" id="mDockOsKbd">⌨️↑ OS</button>
+    <button type="button" id="mDockZoom">🔍 1×</button>
+    <button type="button" id="mDockTouch">👆 터치</button>
+    <button type="button" id="mDockMore">⋮ 메뉴</button>
+  </nav>
+  <div id="mMenuBd" class="m-menu-bd" hidden></div>
+  <section id="mMenu" class="m-menu" hidden aria-label="모바일 메뉴"></section>
+
+  <script src="./stream.js"></script>
+</body>
+</html>

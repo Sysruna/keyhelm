@@ -394,7 +394,7 @@ test('ConnectionStore keeps passwords server-side only, uses 0600 and applies pa
   // validation
   assert.equal(store.create({ host: '' }).ok, false);
   assert.equal(store.create({ host: 'h', port: 70000 }).ok, false);
-  assert.equal(store.create({ host: 'h', protocol: 'rdp' }).ok, false);
+  assert.equal(store.create({ host: 'h', protocol: 'telnet' }).ok, false);
   assert.equal(store.update('missing', { name: 'x' }).ok, false);
   assert.equal(store.remove(created.connection.id).ok, true);
   assert.equal(store.list().length, 0);
